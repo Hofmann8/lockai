@@ -8,7 +8,7 @@ Funk&Love 舞队 AI 平台。多角色对话、联网搜索、AI 绘图 / 修图
 
 - **Frontend**：Next.js 16 + React 19 + Tailwind CSS 4，React Compiler 启用；动画用 GSAP（`@gsap/react`），登录页 / 空状态的 3D 锁是一个手写 WebGL 着色器（无 three.js）
 - **Backend**：FastAPI + SQLAlchemy 2 + SQLite，生产用 gunicorn + uvicorn worker
-- **AI Providers**：bb-api（Campbell / gpt-6-astra，绘图 / 修图），RelayRouter 作为这两项的回退，另负责音乐（Suno：作曲、编辑、分轨、音效）和视频（Grok Imagine）；DeepSeek（Scooby / deepseek-flash，标题 / 追问建议 / 识图转述）、阿里云 CleverSee（联网搜索）、DashScope（仅语音识别）
+- **AI Providers**：bb-api（Campbell / gpt-6.2-astra，绘图 / 修图），RelayRouter 作为这两项的回退，另负责音乐（Suno：作曲、编辑、分轨、音效）和视频（Grok Imagine）；DeepSeek（Scooby / deepseek-flash，标题 / 追问建议 / 识图转述）、阿里云 CleverSee（联网搜索）、DashScope（仅语音识别）
 - **Sandbox**：阿里云函数计算云沙箱（E2B 协议兼容，杭州，和模板镜像所在的 ACR 同地域），每个会话一台；模板镜像和发布流程见 [sandbox/README.md](sandbox/README.md)
 - **Storage**：阿里云 OSS 北京 `lock-ai` 桶（S3 兼容接口）。水印是桶里的 `public/watermark.png`，由 OSS 的 `x-oss-process` 实时叠加，原图不动；桶策略只公开 `users/` 和 `public/`。
 
@@ -80,7 +80,7 @@ Funk&Love 舞队 AI 平台。多角色对话、联网搜索、AI 绘图 / 修图
 
 | ID       | 名称        | 后端模型            | 说明 |
 | -------- | ----------- | ------------------- | ---- |
-| campbell | Campbell 3.0 | gpt-6-astra（bb-api，回退 RelayRouter） | 深度推理；有日 / 月配额 |
+| campbell | Campbell 3.0 | gpt-6.2-astra（bb-api，回退 RelayRouter） | 深度推理；有日 / 月配额 |
 | scooby   | Scooby 2.0   | deepseek-flash      | 通用助理，响应快，免费 |
 
 Leo 已于 0.8 下线，历史会话在后端启动时自动并入 Scooby。DeepSeek 的 `deepseek-v4-flash`
@@ -113,7 +113,7 @@ CleverSee 出错或没配 Key 时直接告诉模型这次没搜到，由模型�
 
 识图：`models.json` 里 `"vision": true` 的模型直接看图（Campbell、Scooby 都是）；否则先由 `image_describer`（deepseek-flash）转述成文字。
 
-绘图模型：只有 Campbell 3.0 Image（`gpt-image-2.5-sunburst`，出图一般 30～75 秒），走 bb-api 的绘图专用 key `IMAGE_API_KEY`，和对话的 `CAMPBELL_API_KEY` 分开。flare 和 2.6 代在 bb-api 上实测频繁 502 / 503，不用。
+绘图模型：只有 Campbell 3.0 Image（`gpt-image-2.6-sunburst`，出图一般 30～75 秒），走 bb-api 的绘图专用 key `IMAGE_API_KEY`，和对话的 `CAMPBELL_API_KEY` 分开。flare 和 2.6 代在 bb-api 上实测频繁 502 / 503，不用。
 
 ### 音乐
 
@@ -167,8 +167,9 @@ CleverSee 出错或没配 Key 时直接告诉模型这次没搜到，由模型�
 
 - 什么时候换：连不上、超时、401 / 403 / 404 / 408 / 429、5xx（`services/llm.py` 的 `should_fall_back`）；400 / 413 / 422 是请求本身的问题，不换
 - 对话只在还没吐出任何内容时换，已经开始输出后断了就报错，不重复前半段；桌面版网关同一套规则
+- 网页版对话另外一种情况也换：上游回了 200，却没给正文、思考、工具调用或结束原因就把流关了（bb-api 偶尔这样）。桌面版网关是原样转发字节流，不管这种情况
 - 新 key 没配时直接走回退，所以可以先发代码、后改服务器 `.env`
-- 回退要换模型名时写在 `fallback.model` 里（现在两边都是 `gpt-6-astra`），计费权重沿用主配置
+- 回退要换模型名时写在 `fallback.model` 里（现在两边都是 `gpt-6.2-astra`），计费权重沿用主配置
 
 只测回退：`CAMPBELL_API_KEY= IMAGE_API_KEY= python -u scripts/relay_smoke.py --out <目录>`。
 
@@ -183,13 +184,14 @@ Campbell 走的中转通道会在更早的位置注入自己的产品人设，�
 
 ## 配额与计费
 
-Campbell 按上游真实 token 用量计费，Scooby 免费。计费量以「gpt-6-astra 的输入 token」
-为 1 单位，权重写在 `backend/models.json` 的 `billing` 字段，与上游价目表成正比：
+Campbell 按上游真实 token 用量计费，Scooby 免费。计费量以「Campbell 的输入 token」为 1 单位，
+权重写在 `backend/models.json` 的 `billing` 字段。权重是 LockAI 自己的定价口径（最初按 gpt-6-astra 的价目表定），
+换上游模型不跟着变，需要时由管理员整体调整：
 
 | 模型 | 输入 | 缓存命中输入 | 输出 |
 | ---- | ---- | ------------ | ---- |
-| gpt-6-astra | 1 | 0.1 | 5 |
-| gpt-image-2.5-sunburst | 0.5 | — | 3 |
+| Campbell（gpt-6.2-astra） | 1 | 0.1 | 5 |
+| 绘图（gpt-image-2.6-sunburst） | 0.5 | — | 3 |
 
 `credits = 计费量 / CREDIT_TOKEN_SCALE`，默认 5000，普通一问一答约 1 credit。出图按同一公式算，
 不足 `IMAGE_MIN_CREDITS`（默认 2）的按下限计。失败不扣。

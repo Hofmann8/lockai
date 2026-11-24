@@ -125,6 +125,59 @@ def test_failure_after_output_started_is_not_retried(monkeypatch):
     assert [e["type"] for e in events] == ["delta", "error"]
 
 
+def test_empty_stream_without_finish_falls_back(monkeypatch):
+    """主供应商 200 但一个字没吐、没有结束原因就关了流（2026-11 bb-api 实际遇到）：换回退"""
+    service = _llm(monkeypatch, [_campbell()])
+    fake, calls = _fake_stream({
+        "gpt-6.1-sol": [{"type": "delta", "delta": {"role": "assistant"}, "finish_reason": None}],
+        "gpt-6-astra": [{"type": "delta", "delta": {"content": "pong"}, "finish_reason": "stop"},
+                        {"type": "usage", "usage": {"prompt_tokens": 9}}],
+    })
+    monkeypatch.setattr(LLMService, "_stream_once", fake)
+    events = _drain(service)
+    assert [c[0] for c in calls] == ["gpt-6.1-sol", "gpt-6-astra"]
+    # 主供应商那个空 delta 不外露
+    assert [e["type"] for e in events] == ["delta", "usage"] and events[0]["delta"]["content"] == "pong"
+
+
+def test_held_events_are_replayed_once_output_starts(monkeypatch):
+    service = _llm(monkeypatch, [_campbell()])
+    fake, calls = _fake_stream({"gpt-6.1-sol": [
+        {"type": "delta", "delta": {"role": "assistant"}, "finish_reason": None},
+        {"type": "delta", "delta": {"content": "ok"}, "finish_reason": None},
+        {"type": "delta", "delta": {}, "finish_reason": "stop"},
+    ]})
+    monkeypatch.setattr(LLMService, "_stream_once", fake)
+    events = _drain(service)
+    assert len(calls) == 1
+    assert [e["delta"] for e in events] == [{"role": "assistant"}, {"content": "ok"}, {}]
+
+
+def test_model_choosing_empty_reply_is_not_retried(monkeypatch):
+    """正常结束（有结束原因）的空回答是模型自己的选择，不换回退"""
+    service = _llm(monkeypatch, [_campbell()])
+    fake, calls = _fake_stream({"gpt-6.1-sol": [
+        {"type": "delta", "delta": {}, "finish_reason": "stop"},
+        {"type": "usage", "usage": {"prompt_tokens": 9}},
+    ]})
+    monkeypatch.setattr(LLMService, "_stream_once", fake)
+    events = _drain(service)
+    assert len(calls) == 1
+    assert [e["type"] for e in events] == ["delta", "usage"]
+
+
+def test_empty_stream_on_last_candidate_passes_through(monkeypatch):
+    """回退也空着结束：照旧交给上层，按「连接中途断开」提示用户"""
+    service = _llm(monkeypatch, [_campbell()])
+    fake, calls = _fake_stream({
+        "gpt-6.1-sol": [{"type": "usage", "usage": {"prompt_tokens": 1}}],
+        "gpt-6-astra": [{"type": "usage", "usage": {"prompt_tokens": 2}}],
+    })
+    monkeypatch.setattr(LLMService, "_stream_once", fake)
+    assert _drain(service) == [{"type": "usage", "usage": {"prompt_tokens": 2}}]
+    assert len(calls) == 2
+
+
 def test_both_fail_reports_fallback_error(monkeypatch):
     service = _llm(monkeypatch, [_campbell()])
     fake, calls = _fake_stream({

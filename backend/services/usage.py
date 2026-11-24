@@ -3,11 +3,11 @@ Campbell 配额用量服务
 
 计费口径（2026-09 起）：按上游真实 token 用量折算，不再按调用次数。
 
-计费量（units）以「gpt-6-astra 的输入 token」为 1 单位，各模型权重写在 models.json
-的 billing 字段里，与上游价目表成正比：
+计费量（units）以「Campbell 的输入 token」为 1 单位，各模型权重写在 models.json 的 billing 字段里。
+权重是 LockAI 自己的定价口径（最初按 gpt-6-astra 的价目表定），换上游模型不跟着变，由管理员整体调整：
 
-    gpt-6-astra        输入 1    缓存输入 0.1   输出 5    （$10 / $1 / $50 每百万）
-    gpt-image-2.5-*    输入 0.5  输出 3                   （$5 / $30 每百万）
+    Campbell           输入 1    缓存输入 0.1   输出 5
+    绘图               输入 0.5  输出 3
 
     credits = units / TOKENS_PER_CREDIT
 

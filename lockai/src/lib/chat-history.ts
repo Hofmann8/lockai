@@ -1,5 +1,5 @@
 import { ChatSession, ChatMessage } from '@/types';
-import { getAuthState } from './auth';
+import { authFetch, getAuthState } from './auth';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -13,7 +13,7 @@ export async function getSessions(): Promise<ChatSession[]> {
   if (!userId) return [];
   
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions?user_id=${userId}`);
+    const res = await authFetch(`${API_BASE_URL}/api/sessions?user_id=${userId}`);
     if (!res.ok) return [];
     const data = await res.json();
     return data.map((s: any) => ({
@@ -30,7 +30,7 @@ export async function getSessions(): Promise<ChatSession[]> {
 
 export async function getSession(sessionId: string): Promise<ChatSession | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}`);
+    const res = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}`);
     if (!res.ok) return null;
     const data = await res.json();
     return {
@@ -55,7 +55,7 @@ export async function createSession(modelId?: string): Promise<ChatSession | nul
   if (!userId) return null;
   
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions`, {
+    const res = await authFetch(`${API_BASE_URL}/api/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: userId, model_id: modelId }),
@@ -76,7 +76,7 @@ export async function createSession(modelId?: string): Promise<ChatSession | nul
 
 export async function deleteSession(sessionId: string, options: { keepalive?: boolean } = {}): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}`, {
+    const res = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}`, {
       method: 'DELETE',
       // 页面关闭前补发的删除请求要能活过卸载
       keepalive: options.keepalive,
@@ -89,7 +89,7 @@ export async function deleteSession(sessionId: string, options: { keepalive?: bo
 
 export async function truncateMessages(sessionId: string, messageId: string): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}/truncate`, {
+    const res = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}/truncate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message_id: messageId }),
@@ -102,7 +102,7 @@ export async function truncateMessages(sessionId: string, messageId: string): Pr
 
 export async function addMessage(sessionId: string, message: ChatMessage): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}/messages`, {
+    const res = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -129,7 +129,7 @@ export async function updateSession(
   payload: { title?: string; model_id?: string; pinned?: boolean },
 ): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}`, {
+    const res = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -144,7 +144,7 @@ export async function updateSession(
 /** 从某条消息分出新会话；exclusive 时不含这条消息本身（重试 / 改写重发用） */
 export async function branchSession(sessionId: string, messageId: string, exclusive = false): Promise<string | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}/branch`, {
+    const res = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}/branch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message_id: messageId, ...(exclusive ? { exclusive: true } : {}) }),

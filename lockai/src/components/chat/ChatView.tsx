@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import gsap from 'gsap';
 import { Flip } from 'gsap/Flip';
 import { ArrowDown, Download, ImagePlus, Menu, MessageCircleQuestion, MoreHorizontal, Pin, PinOff, RotateCcw, Trash2, X } from 'lucide-react';
-import type { ChatMessage, FileArtifact } from '@/types';
+import type { CardAction, ChatMessage, FileArtifact } from '@/types';
 import { useAppShell } from '@/components/AppShell';
 import { useChatController } from '@/lib/chat/useChatController';
 import { conversationDocs, fileExt, fileKey, groupFiles, isPanelDoc, messageFiles, type DocGroup } from '@/lib/chat/artifacts';
@@ -13,6 +13,7 @@ import { conversationToMarkdown, safeFilename } from '@/lib/chat/export';
 import { copyText, downloadFile, messageMarkdown } from '@/lib/clipboard';
 import { cn } from '@/lib/cn';
 import { AssistantMessage, UserMessage } from './Messages';
+import { CardActionContext } from './ToolCards';
 import { deliverableRank } from './WorkCards';
 import { Composer, type ComposerHandle } from './Composer';
 import { SelectionPopover } from './SelectionPopover';
@@ -136,6 +137,12 @@ export function ChatView() {
   }, [isLoading]);
 
   const artifacts = useMemo(() => ({ openDoc, activeKey: panelGroup?.key ?? null }), [openDoc, panelGroup?.key]);
+  // 外接工具卡片上的确认 / 放弃：作为一条新消息发出去
+  const { cardAction } = chat;
+  const cardActions = useMemo(
+    () => ({ act: (action: CardAction, label: string) => { void cardAction(action, label); }, busy: isLoading }),
+    [cardAction, isLoading],
+  );
   const panelOpen = panel !== null;
 
   // 把"正在回答"同步给外壳，让侧栏的锁标跟着动
@@ -282,6 +289,7 @@ export function ChatView() {
 
   return (
     <ArtifactsProvider value={artifacts}>
+    <CardActionContext.Provider value={cardActions}>
     <ScrollAnchorProvider value={hold}>
     <div className="flex h-dvh min-w-0 flex-1">
     <div
@@ -575,6 +583,7 @@ export function ChatView() {
     )}
     </div>
     </ScrollAnchorProvider>
+    </CardActionContext.Provider>
     </ArtifactsProvider>
   );
 }

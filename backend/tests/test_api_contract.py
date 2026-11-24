@@ -38,18 +38,29 @@ class _Resp:
 
 
 class _Client:
-    """同一套调用方式，底下接 Flask test_client 或 Starlette TestClient。"""
+    """同一套调用方式，底下接 Flask test_client 或 Starlette TestClient。
+
+    像登录了的浏览器一样带登录 cookie：请求里出现 user_id 就换成这个人（测试里 cookie 的值就是用户 id，见 app_module），
+    之后没写 user_id 的请求沿用上一个人；anonymous=True 不带 cookie。
+    """
 
     def __init__(self, app):
         self._flask = hasattr(app, "test_client")
+        self.user = "contract-default"
         if self._flask:
             self._c = app.test_client()
         else:
             from fastapi.testclient import TestClient
             self._c = TestClient(app)
 
-    def call(self, method, path, *, json_body=None, content=None, params=None, headers=None, files=None, data=None):
+    def call(self, method, path, *, json_body=None, content=None, params=None, headers=None, files=None, data=None,
+             anonymous=False):
         headers = dict(headers or {})
+        for source in (params, json_body, data):
+            if isinstance(source, dict) and source.get("user_id"):
+                self.user = str(source["user_id"])
+        if not anonymous:
+            headers.setdefault("Cookie", f"lockai_session={self.user}")
         if self._flask:
             kwargs = {"method": method, "headers": headers, "query_string": params}
             if json_body is not None:
@@ -96,8 +107,18 @@ def app_module():
     os.environ["DATABASE_URL"] = "sqlite:///" + db_path.replace("\\", "/")
     for name in ("app", "asgi", "dev_routes"):
         sys.modules.pop(name, None)
+    from services import lockauth
+
+    def fake_session_user(cookie):
+        if not cookie or cookie == "expired":
+            return None
+        return lockauth.AuthUser(id=cookie, name="测试", session_id=f"s-{cookie}")
+
+    real = lockauth.session_user
+    lockauth.session_user = fake_session_user
     module = importlib.import_module("app")
     yield module
+    lockauth.session_user = real
     os.environ.pop("DATABASE_URL", None)
 
 
@@ -131,10 +152,69 @@ def test_models_lists_visible_chat_models(client):
     assert ids == ["campbell", "scooby"]
 
 
-def test_usage_requires_user_id(client):
-    r = client.get("/api/usage")
-    assert r.status == 400
-    assert r.json()["error"] == "缺少 user_id"
+def test_user_routes_require_login(client):
+    for method, path in (
+        ("GET", "/api/usage"), ("GET", "/api/sessions"), ("POST", "/api/sessions"), ("GET", "/api/chat/runs"),
+        ("POST", "/api/chat/stream"), ("POST", "/api/chat"), ("POST", "/api/upload-image"),
+        ("POST", "/api/settings/watermark"), ("POST", "/api/chat/suggestions"),
+    ):
+        r = client.call(method, path, json_body={"message": "嗨"}, anonymous=True)
+        assert r.status == 401, (method, path)
+        assert r.json()["error"] == "请先登录"
+        assert r.headers.get("www-authenticate", "").startswith("Bearer")
+    expired = client.get("/api/sessions", headers={"Cookie": "lockai_session=expired"})
+    assert expired.status == 401
+
+
+def test_sessions_of_other_users_are_invisible(client, app_module, monkeypatch):
+    owner, other = _uid(), _uid()
+    sid = client.post("/api/sessions", json_body={"user_id": owner}).json()["id"]
+    client.post(f"/api/sessions/{sid}/messages", json_body={"role": "user", "content": "我的"})
+    as_other = {"Cookie": f"lockai_session={other}"}
+    for method, path in (
+        ("GET", f"/api/sessions/{sid}"), ("PUT", f"/api/sessions/{sid}"), ("DELETE", f"/api/sessions/{sid}"),
+        ("POST", f"/api/sessions/{sid}/messages"), ("POST", f"/api/sessions/{sid}/truncate"),
+        ("POST", f"/api/sessions/{sid}/branch"), ("POST", f"/api/sessions/{sid}/generate-title"),
+        ("GET", f"/api/chat/runs/{sid}/events"),
+    ):
+        r = client.call(method, path, json_body={"role": "user", "content": "x", "message_id": "m"}, headers=as_other)
+        assert r.status == 404, (method, path)
+    monkeypatch.setattr(app_module.ai_service, "chat_stream", lambda *a, **k: iter(()))
+    r = client.post("/api/chat/stream", json_body={"message": "嗨", "session_id": sid}, headers=as_other)
+    assert r.status == 404
+    assert client.get("/api/sessions", headers=as_other).json() == []
+    # 地址里冒充别人的 user_id 不管用：以登录会话为准
+    assert client.get("/api/sessions", params={"user_id": owner}, headers=as_other).json() == []
+    assert client.get(f"/api/sessions/{sid}", headers={"Cookie": f"lockai_session={owner}"}).status == 200
+
+
+def test_chat_stream_passes_token_user_to_ai(client, app_module, monkeypatch):
+    captured = {}
+
+    def fake_stream(message, history, **kwargs):
+        captured.update(kwargs)
+        yield {"type": "message_end", "message_id": "a1"}
+
+    monkeypatch.setattr(app_module.ai_service, "chat_stream", fake_stream)
+    client.post("/api/chat/stream", json_body={"message": "嗨", "user_id": "someone-else"},
+                headers={"Cookie": "lockai_session=real-user"})
+    assert captured["user_id"] == "real-user"
+    assert captured["auth"].id == "real-user" and captured["auth"].session_id == "s-real-user"
+
+
+def test_cookie_writes_from_other_sites_are_refused(client):
+    r = client.post("/api/sessions", json_body={}, headers={"Origin": "https://evil.example"})
+    assert r.status == 403
+    ok = client.post("/api/sessions", json_body={}, headers={"Origin": "http://localhost:3001"})
+    assert ok.status == 201
+
+
+def test_me_and_cors_credentials(client):
+    r = client.get("/api/auth/me", headers={"Cookie": "lockai_session=me-user"})
+    assert r.status == 200 and r.json()["user"]["id"] == "me-user"
+    assert client.get("/api/auth/me", anonymous=True).status == 401
+    pre = client.options("/api/sessions", headers={"Origin": "http://localhost:3001", "Access-Control-Request-Method": "POST"})
+    assert pre.headers.get("access-control-allow-credentials") == "true"
 
 
 def test_usage_summary_shape(client):
@@ -176,18 +256,6 @@ def test_cors_allows_dev_origin_only(client):
 # ------------------------------------------------------------------
 # 会话
 # ------------------------------------------------------------------
-
-def test_session_list_requires_user_id(client):
-    r = client.get("/api/sessions")
-    assert r.status == 400
-    assert r.json()["error"] == "缺少 user_id"
-
-
-def test_session_create_requires_user_id(client):
-    r = client.post("/api/sessions", json_body={})
-    assert r.status == 400
-    assert r.json()["error"] == "缺少 user_id"
-
 
 def test_session_lifecycle(client):
     uid = _uid()
@@ -292,9 +360,11 @@ def test_generate_title(client, app_module, monkeypatch):
 
 
 def test_user_images_empty(client):
-    r = client.get(f"/api/users/{_uid()}/images")
+    uid = _uid()
+    r = client.get(f"/api/users/{uid}/images", params={"user_id": uid})
     assert r.status == 200
     assert r.json() == []
+    assert client.get(f"/api/users/{_uid()}/images").status == 403
 
 
 def test_upload_image_validation(client):

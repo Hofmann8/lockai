@@ -10,6 +10,12 @@ sqlalchemy>=2.0.0
 httpx>=0.27.0
 dashscope>=1.25.6
 
+# 登录（LockAuth OIDC）：Authlib 走授权码流程；Starlette 的会话中间件要 itsdangerous；
+# 令牌落库前用 cryptography 的 Fernet 加密
+authlib>=1.6
+itsdangerous>=2.1
+cryptography>=42.0
+
 # Environment
 python-dotenv>=1.0.0
 

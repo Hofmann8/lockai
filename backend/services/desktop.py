@@ -170,23 +170,6 @@ def describe_auth(authorize_id: str) -> dict[str, Any]:
     return {"status": status, "expires_at": request.expires_at.isoformat() + "Z"}
 
 
-async def verify_lockauth_token(token: str) -> dict[str, Any]:
-    """向 LockAuth 核验网页端的登录令牌，返回用户信息。"""
-    if not token:
-        raise DesktopError(401, "请先登录", "unauthorized")
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as client:
-            response = await client.post(f"{AUTH_SERVICE_URL}/api/auth/verify-token", json={"token": token})
-        data = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        print(f"[Desktop] LockAuth 核验失败: {type(exc).__name__}: {exc}")
-        raise DesktopError(502, "暂时无法核验登录状态，请稍后重试", "auth_unavailable")
-    user = data.get("user") if isinstance(data, dict) else None
-    if not (isinstance(data, dict) and data.get("valid") and isinstance(user, dict) and user.get("id") is not None):
-        raise DesktopError(401, "登录已失效，请重新登录", "unauthorized")
-    return user
-
-
 def approve_auth(authorize_id: str, user: dict[str, Any]) -> dict[str, Any]:
     request = _live_request(authorize_id)
     if request.status != "pending":

@@ -410,7 +410,7 @@ class ImageService:
         model_id = (
             self._clean_optional_string(cfg.get("edit_model"))
             or self._clean_optional_string(cfg.get("model"))
-            or "gpt-image-2.5-sunburst"
+            or "gpt-image-2.6-sunburst"
         )
         size = self._map_openai_size(image_request.get("imageConfig"))
         quality = self._map_openai_quality(image_request.get("imageConfig"))
@@ -455,7 +455,7 @@ class ImageService:
             return None, "缺少绘图描述", None
         if len(prompt_clean) > 1000:
             prompt_clean = prompt_clean[:1000]
-        model_id = self._clean_optional_string(cfg.get("edit_model")) or "gpt-image-2.5-sunburst"
+        model_id = self._clean_optional_string(cfg.get("edit_model")) or "gpt-image-2.6-sunburst"
         size = self._map_openai_size(edit_request.get("imageConfig"))
         quality = self._map_openai_quality(edit_request.get("imageConfig"))
         mime = source_mime or "image/png"
@@ -483,7 +483,7 @@ class ImageService:
         prompt: str,
         reference_sources: list[dict] | None = None,
     ) -> tuple[tuple[bytes, str] | None, str | None, dict | None]:
-        model_id = self._clean_optional_string(cfg.get("model")) or "gpt-image-2.5-flare"
+        model_id = self._clean_optional_string(cfg.get("model")) or "gpt-image-2.6-flare"
         parts: list[dict] = [{"text": prompt[:4000]}]
         for ref in reference_sources or []:
             mime = ref.get("mime") or "image/png"
@@ -509,7 +509,7 @@ class ImageService:
         source_bytes: bytes | None = None,
         source_mime: str | None = None,
     ) -> tuple[tuple[bytes, str] | None, str | None, dict | None]:
-        model_id = self._clean_optional_string(cfg.get("edit_model")) or self._clean_optional_string(cfg.get("model")) or "gpt-image-2.5-flare"
+        model_id = self._clean_optional_string(cfg.get("edit_model")) or self._clean_optional_string(cfg.get("model")) or "gpt-image-2.6-flare"
         mime = source_mime or "image/png"
         if self._clean_optional_string(source_url):
             image_part = {"file_data": {"mime_type": mime, "file_uri": source_url.strip()}}
@@ -869,7 +869,7 @@ class ImageService:
 
         size = self._map_openai_size(image_request.get("imageConfig"))
         quality = self._map_openai_quality(image_request.get("imageConfig"))
-        model_id = self._clean_optional_string(cfg.get("model")) or "gpt-image-2.5-sunburst"
+        model_id = self._clean_optional_string(cfg.get("model")) or "gpt-image-2.6-sunburst"
 
         payload: dict = {
             "model": model_id,
@@ -897,7 +897,7 @@ class ImageService:
 
         size = self._map_openai_size(edit_request.get("imageConfig"))
         quality = self._map_openai_quality(edit_request.get("imageConfig"))
-        model_id = self._clean_optional_string(cfg.get("edit_model")) or "gpt-image-2.5-sunburst"
+        model_id = self._clean_optional_string(cfg.get("edit_model")) or "gpt-image-2.6-sunburst"
 
         payload: dict = {
             "model": model_id,

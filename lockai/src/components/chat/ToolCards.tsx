@@ -1,11 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
-import { ChevronDown, Clapperboard, Download, Globe, ImageIcon, Loader2, Maximize2, Music, X } from 'lucide-react';
-import type { ImageGenToolTrace, MusicAction, MusicToolTrace, SearchSource, SearchToolTrace, VideoToolTrace } from '@/types';
+import { ArrowUpRight, ChevronDown, Clapperboard, Cloud, Download, Globe, ImageIcon, Loader2, Maximize2, Music, X } from 'lucide-react';
+import type { CardAction, ConnectorPreview, ConnectorToolTrace, ImageGenToolTrace, MusicAction, MusicToolTrace, SearchSource, SearchToolTrace, VideoToolTrace } from '@/types';
 import { cn } from '@/lib/cn';
 import { generatedImageUrl, useWatermark } from '@/lib/watermark';
 import { Collapse } from '@/components/ui/Collapse';
@@ -759,6 +759,222 @@ export function VideoCard({ trace, settlingLabel }: { trace: VideoToolTrace; set
           <p className="mt-1.5 text-[12.5px] text-danger">{trace.error}</p>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 外接服务（LockCloud 等） */
+/* ------------------------------------------------------------------ */
+
+interface CardActions {
+  act: (action: CardAction, label: string) => void;
+  /** 正在回答时不能点（点了要作为新消息发出去） */
+  busy: boolean;
+}
+
+/** 对话区提供：卡片上的确认 / 放弃交给 useChatController.cardAction */
+export const CardActionContext = createContext<CardActions | null>(null);
+
+const MODE_LABEL: Record<string, string> = {
+  direct: '直接修改',
+  request: '发修改申请',
+  noop: '无需改动',
+  blocked: '无法执行',
+};
+
+const DRAFT_STATUS: Record<string, string> = {
+  pending: '待确认',
+  expired: '已过期',
+  applying: '执行中',
+  applied: '已执行',
+  discarded: '已放弃',
+  undoing: '撤销中',
+  undone: '已撤销',
+};
+
+/** 参数里短的值做成小标签（日期、关键词、名字），长的、结构化的不显示 */
+function argumentChips(args: Record<string, unknown> | undefined): string[] {
+  if (!args) return [];
+  const chips: string[] = [];
+  for (const value of Object.values(args)) {
+    if ((typeof value === 'string' && value.trim() && value.length <= 24) || typeof value === 'number') chips.push(String(value));
+    if (chips.length >= 3) break;
+  }
+  return chips;
+}
+
+function fileList(files: string[] | undefined, count: number | undefined): string {
+  if (!files?.length) return '';
+  const shown = files.slice(0, 3).join('、');
+  const total = Math.max(count ?? files.length, files.length);
+  return total > 3 ? `${shown} 等 ${total} 个` : shown;
+}
+
+export function ConnectorCard({ trace, messageId, traceIndex }: { trace: ConnectorToolTrace; messageId: string; traceIndex: number }) {
+  const running = trace.status === 'running';
+  const elapsed = useElapsed(trace.startedAtMs, running);
+  const failed = !running && trace.success === false;
+  const chips = argumentChips(trace.arguments);
+  const label = `${trace.service} · ${trace.title}`;
+
+  return (
+    <div className="my-3">
+      {trace.preamble && <ToolPreamble text={trace.preamble} live={running} />}
+      <div className="animate-rise">
+        <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px]">
+          {running ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+          ) : (
+            <Cloud className={cn('h-3.5 w-3.5', failed ? 'text-danger' : 'text-fg-faint')} />
+          )}
+          <span className={cn(running ? 'shimmer-text' : 'text-fg-soft')}>{label}</span>
+          {chips.map((chip) => (
+            <span key={chip} className="max-w-[12rem] truncate rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
+          ))}
+          {running && <Seconds value={elapsed} />}
+        </div>
+        {failed && trace.error && (
+          <p className="mt-1.5 text-[12.5px] text-danger">
+            {trace.failure === 'auth' ? '登录已过期，重新登录后再试' : trace.error}
+          </p>
+        )}
+        {trace.previews && trace.previews.length > 0 && <PreviewStrip previews={trace.previews} />}
+        {!running && (trace.draft || trace.confirm) && (
+          <DraftPanel trace={trace} messageId={messageId} traceIndex={traceIndex} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PreviewStrip({ previews }: { previews: ConnectorPreview[] }) {
+  return (
+    <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]">
+      {previews.map((p) => (
+        <PreviewThumb key={p.url} preview={p} />
+      ))}
+    </div>
+  );
+}
+
+function PreviewThumb({ preview }: { preview: ConnectorPreview }) {
+  // 预览地址 1 小时后失效：坏了就不占位置
+  const [broken, setBroken] = useState(false);
+  if (broken) return null;
+  const image = (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={preview.url}
+      alt={preview.label ?? ''}
+      title={preview.label}
+      loading="lazy"
+      onError={() => setBroken(true)}
+      className="h-16 w-auto min-w-12 max-w-28 shrink-0 rounded-lg bg-surface-2 object-cover transition-opacity hover:opacity-85"
+    />
+  );
+  return preview.link ? (
+    <a href={preview.link} target="_blank" rel="noreferrer" className="shrink-0">{image}</a>
+  ) : image;
+}
+
+function DraftPanel({ trace, messageId, traceIndex }: { trace: ConnectorToolTrace; messageId: string; traceIndex: number }) {
+  const actions = useContext(CardActionContext);
+  const draft = trace.draft;
+  // 能点的：模型调了执行类工具在等确认，或者是一份待确认的草案；点过的不再出按钮
+  const holding = Boolean(trace.confirm);
+  const actionable = !trace.decision && (holding || draft?.status === 'pending');
+  const name = draft?.title ? `「${draft.title}」` : '';
+  const status = holding
+    ? trace.decision === 'confirmed' ? '已确认' : trace.decision === 'cancelled' ? '已取消' : '待确认'
+    : trace.decision === 'cancelled' && draft?.status === 'pending' ? '已放弃' : DRAFT_STATUS[draft?.status ?? ''] ?? '';
+
+  const act = (choice: 'confirm' | 'cancel') => {
+    if (!actions) return;
+    const verb = holding ? (choice === 'confirm' ? `确认${trace.title}` : `取消${trace.title}`) : (choice === 'confirm' ? '确认执行' : '放弃');
+    actions.act({ message_id: messageId, trace_index: traceIndex, choice }, `${verb}${name}`);
+  };
+
+  return (
+    <div className="mt-2.5 max-w-[34rem] rounded-xl border border-line bg-surface px-4 py-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="min-w-0 text-[14px] font-medium text-fg">
+          {holding ? `${trace.title}${name}` : draft?.title}
+        </span>
+        {status && <span className="shrink-0 text-[12px] text-fg-faint">{status}</span>}
+      </div>
+      {draft && draft.steps.length > 0 && (
+        <ol className="mt-2 space-y-2">
+          {draft.steps.map((step) => (
+            <li key={step.step} className="text-[13px]">
+              <div className="flex gap-2">
+                <span className="w-3 shrink-0 text-right tabular-nums text-fg-faint">{step.step}</span>
+                <span className="text-fg">{step.title}</span>
+              </div>
+              <div className="ml-5 mt-0.5 space-y-0.5 text-[12.5px] text-fg-soft">
+                {step.parts.map((part, i) => (
+                  <p key={i}>
+                    <span className={cn(part.mode === 'blocked' ? 'text-danger' : part.mode === 'request' ? 'text-accent' : '')}>
+                      {MODE_LABEL[part.mode] ?? part.mode}
+                    </span>
+                    {part.count ? <span className="tabular-nums"> {part.count} 个</span> : null}
+                    {part.files?.length ? <span className="text-fg-faint">：{fileList(part.files, part.count)}</span> : null}
+                    {part.reason && <span className="text-fg-faint">（{part.reason}）</span>}
+                  </p>
+                ))}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {draft?.result && draft.result.length > 0 && (
+        <div className="mt-2 space-y-0.5 border-t border-line pt-2 text-[12.5px] text-fg-soft">
+          {draft.result.map((r) => (
+            <p key={r.step}>
+              第 {r.step} 步
+              {r.ok ? <span className="tabular-nums">：完成 {r.ok} 个</span> : null}
+              {r.skipped ? <span className="tabular-nums">，跳过 {r.skipped} 个</span> : null}
+              {r.failed?.length ? <span className="text-danger">，失败：{r.failed.join('；')}</span> : null}
+              {r.note && <span className="text-fg-faint">（{r.note}）</span>}
+            </p>
+          ))}
+        </div>
+      )}
+      {(actionable || draft?.link) && (
+        <div className="mt-3 flex items-center gap-1.5">
+          {actionable && (
+            <>
+              <button
+                type="button"
+                disabled={!actions || actions.busy}
+                onClick={() => act('confirm')}
+                className="h-8 whitespace-nowrap rounded-lg bg-ink px-3.5 text-[13px] text-ink-fg transition-opacity disabled:opacity-40"
+              >
+                确认
+              </button>
+              <button
+                type="button"
+                disabled={!actions || actions.busy}
+                onClick={() => act('cancel')}
+                className="h-8 whitespace-nowrap rounded-lg px-3 text-[13px] text-fg-soft transition-colors hover:bg-surface-2 hover:text-fg disabled:opacity-40"
+              >
+                {holding ? '取消' : '放弃'}
+              </button>
+            </>
+          )}
+          {draft?.link && (
+            <a
+              href={draft.link}
+              target="_blank"
+              rel="noreferrer"
+              className="ml-auto flex items-center gap-1 whitespace-nowrap text-[12.5px] text-fg-faint transition-colors hover:text-fg"
+            >
+              在 {trace.service} 查看
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+      )}
     </div>
   );
 }

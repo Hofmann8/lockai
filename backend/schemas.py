@@ -87,6 +87,8 @@ class ChatBody(Body):
     files: list[dict[str, Any]] | None = None  # 当前这条消息的附件
     delivery: str | None = None  # 交付偏好：quality（排版质量优先）/ editable（方便编辑优先）
     evict: str | None = None  # 同时回答已满时，用户选了要停下的那段对话（不填就停跑得最久的）
+    # 用户在外接工具卡片上点了确认 / 放弃：{message_id, trace_index, choice: confirm|cancel}
+    action: dict[str, Any] | None = None
 
 
 class SuggestionsBody(Body):

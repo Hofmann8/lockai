@@ -1,0 +1,10 @@
+[
+  {
+    "name": "LockCloud",
+    "url": "https://cloud.funk-and.love/api/mcp",
+    "url_env": "LOCKCLOUD_MCP_URL",
+    "audience": "lockcloud",
+    "prompt": "可以查阅和整理团队的资料库 LockCloud。",
+    "drafts": {"apply": "cloud_apply", "discard": "cloud_discard", "argument": "changeset_id"}
+  }
+]

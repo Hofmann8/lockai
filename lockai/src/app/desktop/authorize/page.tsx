@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { Loader2 } from 'lucide-react';
-import { getAuthState, getToken, redirectToSSO } from '@/lib/auth';
+import { loadAuth, redirectToSSO } from '@/lib/auth';
 import { LockMark } from '@/components/brand/LockMark';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
@@ -14,6 +14,7 @@ type Phase = 'loading' | 'ready' | 'approving' | 'redirecting' | 'denied' | 'inv
 async function postJson(path: string, body: unknown): Promise<{ ok: boolean; data: Record<string, unknown> }> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -26,7 +27,8 @@ function AuthorizeContent() {
   const authorizeId = searchParams.get('id') ?? '';
   const [phase, setPhase] = useState<Phase>('loading');
   const [message, setMessage] = useState('');
-  const name = getAuthState().user?.name;
+  const [name, setName] = useState<string | undefined>();
+  const returnTo = `/desktop/authorize?id=${encodeURIComponent(authorizeId)}`;
 
   useEffect(() => {
     if (!authorizeId) {
@@ -34,35 +36,37 @@ function AuthorizeContent() {
       setMessage('链接不完整');
       return;
     }
-    if (!getToken()) {
-      redirectToSSO(`/desktop/authorize?id=${encodeURIComponent(authorizeId)}`);
-      return;
-    }
-    fetch(`${API_BASE_URL}/api/desktop/auth/requests/${encodeURIComponent(authorizeId)}`)
-      .then(async (res) => {
-        const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
-        if (res.ok && data.status === 'pending') {
-          setPhase('ready');
-        } else {
+    void loadAuth().then((state) => {
+      if (!state.isAuthenticated) {
+        redirectToSSO(returnTo);
+        return;
+      }
+      setName(state.user?.name);
+      return fetch(`${API_BASE_URL}/api/desktop/auth/requests/${encodeURIComponent(authorizeId)}`)
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
+          if (res.ok && data.status === 'pending') {
+            setPhase('ready');
+          } else {
+            setPhase('invalid');
+            setMessage(data.status === 'expired' ? '链接已过期' : data.status ? '这个请求已经处理过了' : data.error || '链接无效');
+          }
+        })
+        .catch(() => {
           setPhase('invalid');
-          setMessage(data.status === 'expired' ? '链接已过期' : data.status ? '这个请求已经处理过了' : data.error || '链接无效');
-        }
-      })
-      .catch(() => {
-        setPhase('invalid');
-        setMessage('网络不通，请稍后再试');
-      });
-  }, [authorizeId]);
+          setMessage('网络不通，请稍后再试');
+        });
+    });
+  }, [authorizeId, returnTo]);
 
   const approve = useCallback(async () => {
-    const token = getToken();
-    if (!token) {
-      redirectToSSO(`/desktop/authorize?id=${encodeURIComponent(authorizeId)}`);
-      return;
-    }
     setPhase('approving');
     try {
-      const { ok, data } = await postJson('/api/desktop/auth/approve', { authorize_id: authorizeId, token });
+      const { ok, data } = await postJson('/api/desktop/auth/approve', { authorize_id: authorizeId });
+      if (!ok && data.code === 'unauthorized') {
+        redirectToSSO(returnTo);
+        return;
+      }
       if (ok && typeof data.redirect_url === 'string') {
         setPhase('redirecting');
         window.location.href = data.redirect_url;
@@ -74,7 +78,7 @@ function AuthorizeContent() {
       setPhase('ready');
       setMessage('网络不通，请再试一次');
     }
-  }, [authorizeId]);
+  }, [authorizeId, returnTo]);
 
   const deny = useCallback(async () => {
     setPhase('denied');

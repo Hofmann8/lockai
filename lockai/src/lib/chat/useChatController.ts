@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChatMessage, ChatModel, ChatSession, FileArtifact, MusicToolTrace, RunPhase, ShellToolTrace, ThinkingLevel, TimedStreamEvent, ToolTrace, VideoToolTrace } from '@/types';
+import type { CardAction, ChatMessage, ChatModel, ChatSession, ConnectorToolTrace, FileArtifact, MusicToolTrace, RunPhase, ShellToolTrace, ThinkingLevel, TimedStreamEvent, ToolTrace, VideoToolTrace } from '@/types';
 import {
   fetchSuggestions, getModels, getRunningChats, resumeChatStream, sendChatMessageStream, stopChatRun, uploadImage,
   type RunningChat,
@@ -18,10 +18,12 @@ import {
   finalizeInterruptedToolTrace,
   finalizeSearchTrace,
   patchLatestImageTrace,
+  patchConnectorTrace,
   patchMusicTrace,
   patchVideoTrace,
   patchShellTrace,
   patchTaskTrace,
+  startConnectorTrace,
   startMusicTrace,
   startVideoTrace,
   startShellTrace,
@@ -48,6 +50,22 @@ export interface SendOptions {
   modelId?: string;
   /** 发送前的历史（重试 / 编辑时是截断后的历史） */
   history?: ChatMessage[];
+  /** 外接工具卡片上点了确认 / 放弃：后端先执行，再让模型接着说 */
+  action?: CardAction;
+}
+
+/** 把某条消息里第 index 张外接工具卡片标成用户点过的 */
+function withDecision(
+  messages: ChatMessage[],
+  messageId: string,
+  index: number,
+  decision: ConnectorToolTrace['decision'],
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.id !== messageId || !m.tool_trace?.[index]) return m;
+    const tool_trace = m.tool_trace.map((t, i) => (i === index && t.kind === 'connector' ? { ...t, decision } : t));
+    return { ...m, tool_trace };
+  });
 }
 
 /** 思考文字只攒着（停止生成时随消息存档），界面上只显示用时和 token 数 */
@@ -104,6 +122,11 @@ interface VideoLive {
   started: boolean;
   patch?: Partial<VideoToolTrace>;
   end?: (video: VideoToolTrace) => Partial<VideoToolTrace>;
+}
+
+interface ConnectorLive {
+  started: boolean;
+  end?: (item: ConnectorToolTrace) => Partial<ConnectorToolTrace>;
 }
 
 interface ControllerDeps {
@@ -174,6 +197,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
   const shellLiveRef = useRef(new Map<string, ShellLive>());
   const musicLiveRef = useRef(new Map<string, MusicLive>());
   const videoLiveRef = useRef(new Map<string, VideoLive>());
+  const connectorLiveRef = useRef(new Map<string, ConnectorLive>());
   /** 正在重放后台回答已有的部分：一次性铺出来，不走逐字和工具卡片的最短停留 */
   const replayingRef = useRef(false);
   /** 接上后台回答时，本机时钟减服务端时钟；事件时间戳加上它就是本机时间 */
@@ -796,6 +820,58 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
         queueToolFinalization((trace) => patchVideoTrace(trace, event.id, finish));
         break;
       }
+      case 'connector_start': {
+        pauseReasoning(at);
+        const live: ConnectorLive = { started: false };
+        connectorLiveRef.current.set(event.id, live);
+        scheduleToolAction(() => {
+          live.started = true;
+          const { content: base, preamble } = takePreamble(commitBufferedAssistantContent(), event.preamble);
+          updateStreamTargetMessage((msg) => {
+            let nextTrace: ToolTrace[] | undefined = startConnectorTrace(msg.tool_trace, {
+              id: event.id,
+              service: event.service,
+              tool: event.tool,
+              title: event.title,
+              arguments: event.arguments,
+              preamble,
+              startedAtMs: at,
+            });
+            const markerIndex = nextTrace.length - 1;
+            if (live.end) nextTrace = patchConnectorTrace(nextTrace, event.id, live.end);
+            const nextContent = appendToolMarker(base, markerIndex);
+            streamCommittedContentRef.current = nextContent;
+            return { ...msg, content: nextContent, tool_trace: nextTrace };
+          });
+        });
+        break;
+      }
+      case 'connector_end': {
+        const finish = (item: ConnectorToolTrace): Partial<ConnectorToolTrace> => ({
+          status: 'done',
+          success: event.success,
+          error: event.error,
+          failure: event.failure,
+          draft: event.draft,
+          previews: event.previews,
+          confirm: event.confirm,
+          durationSeconds: Math.max(1, Math.round((at - (item.startedAtMs ?? at)) / 1000)),
+        });
+        const live = connectorLiveRef.current.get(event.id);
+        if (live && !live.started) {
+          live.end = finish;
+          break;
+        }
+        queueToolFinalization((trace) => patchConnectorTrace(trace, event.id, finish));
+        break;
+      }
+      case 'card_decided':
+        setMessages((prev) => {
+          const next = withDecision(prev, event.message_id, event.trace_index, event.decision);
+          messagesRef.current = next;
+          return next;
+        });
+        break;
       case 'task_start':
         // 派给执行助手的一块工作：卡片先出来，它的每一步随后带着 taskId 进来
         pauseReasoning(at);
@@ -845,6 +921,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
     shellLiveRef.current.clear();
     musicLiveRef.current.clear();
     videoLiveRef.current.clear();
+    connectorLiveRef.current.clear();
     serverMessageIdRef.current = null;
     replayingRef.current = false;
     clockOffsetRef.current = null;
@@ -988,6 +1065,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
           current_message_id: userMessage.id,
           delivery: getSettings().delivery,
           ...(evict ? { evict } : {}),
+          ...(options.action ? { action: options.action } : {}),
         },
         handleStreamEvent,
         controller.signal,
@@ -1008,6 +1086,20 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
     beginStreamTarget, confirmCapacity, failStream, handleStreamEvent, loadSessions, models, resolveThinking,
     selectedModel, selectedModelId, setCurrentSessionId, setLoadingNow, setMessagesNow, setModel, trackRun,
   ]);
+
+  /**
+   * 外接工具卡片上点了确认 / 放弃：作为一条新消息发出去（label 就是这条消息），后端先执行、再让模型总结。
+   * 按钮先收起来；用户在"停哪条"的提示里取消了就放回去
+   */
+  const cardAction = useCallback(async (action: CardAction, label: string) => {
+    if (loadingRef.current) return;
+    const decision = action.choice === 'confirm' ? 'confirmed' : 'cancelled';
+    setMessagesNow(withDecision(messagesRef.current, action.message_id, action.trace_index, decision));
+    const result = await send(label, { action });
+    if (result === 'cancelled') {
+      setMessagesNow(withDecision(messagesRef.current, action.message_id, action.trace_index, undefined));
+    }
+  }, [send, setMessagesNow]);
 
   /** 回到一段正在后台回答的对话：先把已经做了的一次性铺出来，再接着实时看 */
   const resume = useCallback(async (sessionId: string, thinking: boolean) => {
@@ -1324,6 +1416,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
     sendQueuedNow,
     suggestions,
     send,
+    cardAction,
     stop,
     /** 同时回答满了、等用户选停哪条；resolveCapacity(会话 id) 停那条，resolveCapacity(null) 取消发送 */
     capacityPrompt,

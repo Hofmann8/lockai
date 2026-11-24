@@ -12,6 +12,9 @@ _backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _backend_dir not in sys.path:
     sys.path.insert(0, _backend_dir)
 
+# 登录会话的加密密钥：测试里给一个固定值，不依赖本机 .env
+os.environ.setdefault("LOCKAI_SESSION_SECRET", "test-session-secret")
+
 # 阻止 services/__init__.py 的重量级导入（boto3 等）
 if "services" not in sys.modules:
     mod = types.ModuleType("services")

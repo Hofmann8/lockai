@@ -48,15 +48,11 @@ def _pkce() -> tuple[str, str]:
 
 def _login(client, monkeypatch, user_id: str | None = None) -> tuple[str, str]:
     """走完整的授权流程，返回 (设备令牌, 用户 id)。"""
-    from services import desktop
+    from services import desktop, lockauth  # noqa: F401
 
     user_id = user_id or f"u-{uuid.uuid4().hex[:6]}"
 
-    async def fake_verify(token):
-        assert token == "web-token"
-        return {"id": user_id, "name": "测试成员", "email": "member@example.com", "avatar_url": AVATAR}
-
-    monkeypatch.setattr(desktop, "verify_lockauth_token", fake_verify)
+    _login_as(monkeypatch, lockauth.AuthUser(id=user_id, name="测试成员", email="member@example.com", picture=AVATAR))
     verifier, challenge = _pkce()
     init = client.post("/api/desktop/auth/init", json={
         "code_challenge": challenge, "code_challenge_method": "S256", "state": "st-1",
@@ -67,7 +63,7 @@ def _login(client, monkeypatch, user_id: str | None = None) -> tuple[str, str]:
     assert init.json()["authorize_url"].endswith(f"/desktop/authorize?id={authorize_id}")
 
     assert client.get(f"/api/desktop/auth/requests/{authorize_id}").json()["status"] == "pending"
-    approved = client.post("/api/desktop/auth/approve", json={"authorize_id": authorize_id, "token": "web-token"})
+    approved = client.post("/api/desktop/auth/approve", json={"authorize_id": authorize_id}, headers=WEB)
     assert approved.status_code == 200, approved.text
     redirect = httpx.URL(approved.json()["redirect_url"])
     assert str(redirect).startswith(CALLBACK)
@@ -117,19 +113,35 @@ def test_full_login_flow_and_me(client, monkeypatch):
     assert "remaining" in me.json()["usage"]
 
 
+WEB = {"Cookie": "lockai_session=web"}
+
+
+def _login_as(monkeypatch, user):
+    """网页上登录着的这个人（桌面版授权页凭 LockAI 的登录 cookie 认人）"""
+    from services import lockauth
+    monkeypatch.setattr(lockauth, "session_user", lambda cookie: user if cookie == "web" else None)
+
+
+def test_approve_requires_web_login(client, monkeypatch):
+    _login_as(monkeypatch, None)
+    _, challenge = _pkce()
+    init = client.post("/api/desktop/auth/init", json={
+        "code_challenge": challenge, "code_challenge_method": "S256", "state": "s", "redirect_uri": CALLBACK,
+    }).json()
+    r = client.post("/api/desktop/auth/approve", json={"authorize_id": init["authorize_id"]})
+    assert r.status_code == 401
+
+
 def test_exchange_rejects_wrong_verifier(client, monkeypatch):
-    from services import desktop
+    from services import desktop, lockauth  # noqa: F401
 
-    async def fake_verify(token):
-        return {"id": "u-x", "name": "x", "email": ""}
-
-    monkeypatch.setattr(desktop, "verify_lockauth_token", fake_verify)
+    _login_as(monkeypatch, lockauth.AuthUser(id="u-x", name="x"))
     _, challenge = _pkce()
     init = client.post("/api/desktop/auth/init", json={
         "code_challenge": challenge, "code_challenge_method": "S256", "state": "s", "redirect_uri": CALLBACK,
     }).json()
     redirect = httpx.URL(client.post("/api/desktop/auth/approve",
-                                     json={"authorize_id": init["authorize_id"], "token": "t"}).json()["redirect_url"])
+                                     json={"authorize_id": init["authorize_id"]}, headers=WEB).json()["redirect_url"])
     wrong_verifier, _ = _pkce()
     r = client.post("/api/desktop/auth/exchange", json={
         "code": redirect.params["code"], "code_verifier": wrong_verifier, "redirect_uri": CALLBACK,
@@ -138,18 +150,15 @@ def test_exchange_rejects_wrong_verifier(client, monkeypatch):
 
 
 def test_approve_twice_conflicts(client, monkeypatch):
-    from services import desktop
+    from services import desktop, lockauth  # noqa: F401
 
-    async def fake_verify(token):
-        return {"id": "u-y", "name": "y", "email": ""}
-
-    monkeypatch.setattr(desktop, "verify_lockauth_token", fake_verify)
+    _login_as(monkeypatch, lockauth.AuthUser(id="u-y", name="y"))
     _, challenge = _pkce()
     init = client.post("/api/desktop/auth/init", json={
         "code_challenge": challenge, "code_challenge_method": "S256", "state": "s", "redirect_uri": CALLBACK,
     }).json()
-    first = client.post("/api/desktop/auth/approve", json={"authorize_id": init["authorize_id"], "token": "t"})
-    second = client.post("/api/desktop/auth/approve", json={"authorize_id": init["authorize_id"], "token": "t"})
+    first = client.post("/api/desktop/auth/approve", json={"authorize_id": init["authorize_id"]}, headers=WEB)
+    second = client.post("/api/desktop/auth/approve", json={"authorize_id": init["authorize_id"]}, headers=WEB)
     assert first.status_code == 200
     assert second.status_code == 409
 
@@ -365,7 +374,7 @@ def test_me_returns_stored_avatar_without_service_key(client, monkeypatch):
 
 
 def test_avatar_url_rejects_non_http():
-    from services import desktop
+    from services import desktop, lockauth  # noqa: F401
     assert desktop._avatar_url("javascript:alert(1)") is None
     assert desktop._avatar_url(None) is None
     assert desktop._avatar_url(AVATAR) == AVATAR

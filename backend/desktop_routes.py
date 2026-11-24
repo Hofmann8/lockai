@@ -16,7 +16,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from services import desktop
+from services import desktop, lockauth
 from services.desktop import DesktopError
 from services.llm import should_fall_back
 from services.tokens import count_prompt, count_text, strip_injected
@@ -93,8 +93,12 @@ def create_desktop_router(ai_service) -> APIRouter:
     async def auth_approve(request: Request):
         try:
             body = await _json_body(request)
-            user = await desktop.verify_lockauth_token(str(body.get("token") or ""))
-            return desktop.approve_auth(str(body.get("authorize_id") or ""), user)
+            user = await run_in_threadpool(lockauth.session_user, request.cookies.get(lockauth.COOKIE))
+            if not user:
+                raise DesktopError(401, "请先登录", "unauthorized")
+            return desktop.approve_auth(str(body.get("authorize_id") or ""), {
+                "id": user.id, "name": user.name, "email": user.email, "avatar_url": user.picture,
+            })
         except DesktopError as exc:
             return _auth_error(exc)
 

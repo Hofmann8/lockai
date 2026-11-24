@@ -1,4 +1,4 @@
-import type { ChatMessage, ImageGenToolTrace, MusicToolTrace, SearchSource, ShellToolTrace, TaskToolTrace, ToolTrace, VideoToolTrace } from '@/types';
+import type { ChatMessage, ConnectorToolTrace, ImageGenToolTrace, MusicToolTrace, SearchSource, ShellToolTrace, TaskToolTrace, ToolTrace, VideoToolTrace } from '@/types';
 
 export const TOOL_MARKER_RE = /<!--tool:(\d+)-->/g;
 
@@ -229,6 +229,29 @@ export function patchVideoTrace(
   const next = [...trace];
   const video = next[idx] as VideoToolTrace;
   next[idx] = { ...video, ...patch(video) };
+  return next;
+}
+
+export function startConnectorTrace(
+  trace: ToolTrace[] | undefined,
+  item: Omit<ConnectorToolTrace, 'kind' | 'status'>,
+): ToolTrace[] {
+  const next = Array.isArray(trace) ? [...trace] : [];
+  next.push({ kind: 'connector', ...item, status: 'running' });
+  return next;
+}
+
+export function patchConnectorTrace(
+  trace: ToolTrace[] | undefined,
+  id: string,
+  patch: (item: ConnectorToolTrace) => Partial<ConnectorToolTrace>,
+): ToolTrace[] | undefined {
+  if (!Array.isArray(trace)) return trace;
+  const idx = trace.findIndex((t) => t.kind === 'connector' && t.id === id);
+  if (idx < 0) return trace;
+  const next = [...trace];
+  const item = next[idx] as ConnectorToolTrace;
+  next[idx] = { ...item, ...patch(item) };
   return next;
 }
 

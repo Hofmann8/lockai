@@ -33,6 +33,7 @@ BACKEND_FILES = [
     "sse.py",
     "models.py",
     "models.json",
+    "connectors.json",
     "gunicorn.conf.py",
     "requirements.txt",
     ".env",

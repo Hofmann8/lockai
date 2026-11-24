@@ -1,0 +1,1072 @@
+{
+ "instructions": "LockCloud 是 DFM Locking 舞队的资料库：训练、演出、团建的照片、视频和音乐。\n\n- 一个活动 = 活动日期 + 活动名称；同一个活动里文件名不重复。没有活动日期的文件是\"未分类\"。\n- 找东西：按日期、名称看活动用 cloud_activities；看文件用 cloud_files；按画面内容或人搜用 cloud_search；\n  看一个文件（分段、八拍、谁出现、评论）用 cloud_file；看一个人用 cloud_person；查哪些场次缺视频用 cloud_coverage。\n- 改东西一律两步：先 cloud_propose 生成草案（什么都不改），把每一步原样告诉用户；用户明确同意后才调 cloud_apply，\n  用户也可以打开草案链接在网页上确认。不要替用户同意。执行后 7 天内可以 cloud_undo。\n- 用户没有权限改的文件，草案会改成给上传者发修改申请。AI 能做的事和用户本人在网页上能做的一样。\n- 回答时附上结果里的链接，方便用户点开。时间都是北京时间。",
+ "tools": [
+  {
+   "name": "cloud_overview",
+   "title": "资料库概况",
+   "description": "我是谁、库里有多少文件和活动、最近的活动、LockAI 分析额度、等我处理的申请和待确认的草案。不知道从哪开始时先调它。",
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "annotations": {
+    "title": "资料库概况",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_activities",
+   "title": "列出活动",
+   "description": "按日期范围、名称列出活动（一个活动 = 活动日期 + 活动名称），带照片、视频数量和视频总时长，新的在前。",
+   "inputSchema": {
+    "properties": {
+     "date_from": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动日期从（含）YYYY-MM-DD"
+     },
+     "date_to": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动日期到（含）YYYY-MM-DD"
+     },
+     "name_contains": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动名包含的字"
+     },
+     "media_type": {
+      "anyOf": [
+       {
+        "enum": [
+         "image",
+         "video"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "只要含照片 / 视频的活动"
+     },
+     "page": {
+      "default": 1,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "per_page": {
+      "default": 30,
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "列出活动",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_files",
+   "title": "列出文件",
+   "description": "按活动、日期、文件名、类型、标签、上传者列文件；activity_date + activity_name 就是一个活动的全部文件。in_trash=true 看回收站。",
+   "inputSchema": {
+    "properties": {
+     "activity_date": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动日期。和 activity_name 一起用就是一个活动的全部文件"
+     },
+     "activity_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动名称（精确）。没有名称的活动传空串"
+     },
+     "date_from": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动日期从（含）"
+     },
+     "date_to": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "活动日期到（含）"
+     },
+     "keyword": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "文件名包含的字"
+     },
+     "media_type": {
+      "anyOf": [
+       {
+        "enum": [
+         "image",
+         "video"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "tags": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "带其中任一标签"
+     },
+     "mine": {
+      "default": false,
+      "description": "只看我上传的",
+      "type": "boolean"
+     },
+     "in_trash": {
+      "default": false,
+      "description": "看回收站（管理员看全部，其他人看自己上传或删除的）；其他筛选条件不用",
+      "type": "boolean"
+     },
+     "sort": {
+      "default": "activity",
+      "description": "activity 活动日期新的在前；taken 拍摄时间先后；uploaded 上传时间新的在前",
+      "enum": [
+       "activity",
+       "taken",
+       "uploaded"
+      ],
+      "type": "string"
+     },
+     "page": {
+      "default": 1,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "per_page": {
+      "default": 50,
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "列出文件",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_search",
+   "title": "按画面和人搜索",
+   "description": "用自然语言描述画面找照片和视频片段（视频返回具体时间段和跳到那一秒的链接），可以加日期、人名、标签条件。没有足够相关的画面时结果为空，不会拿不相关的凑数。",
+   "inputSchema": {
+    "properties": {
+     "query": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "描述画面内容，如「蓝色队服在舞台上」「有人在做 wave」；可以为空，只按条件筛"
+     },
+     "date_from": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "date_to": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "people": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "人名，这些人同时出现"
+     },
+     "tags": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "带其中任一标签"
+     },
+     "media_type": {
+      "default": "all",
+      "enum": [
+       "all",
+       "image",
+       "video"
+      ],
+      "type": "string"
+     },
+     "limit": {
+      "default": 20,
+      "description": "照片、视频片段各最多几个",
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "with_previews": {
+      "default": false,
+      "description": "带上照片缩略图的临时地址（1 小时有效），需要看图时再开",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "按画面和人搜索",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_file",
+   "title": "查看一个文件",
+   "description": "一个文件的全部信息：所在活动、上传者、标签、LockAI 分析出的分段（每支舞、讲解）、节拍、视频里谁在什么时候出现、评论。with_urls=true 带预览图和下载地址。",
+   "inputSchema": {
+    "properties": {
+     "file_id": {
+      "type": "integer"
+     },
+     "with_urls": {
+      "default": false,
+      "description": "带上预览图和原文件下载的临时地址（1 小时有效）",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "file_id"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "title": "查看一个文件",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_person",
+   "title": "查看一个人",
+   "description": "这个人出现在哪些视频（具体时间段）和照片里。不带参数列出所有起了名字的人。",
+   "inputSchema": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "人名（包含即可）"
+     },
+     "person_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "人物 id（来自其他工具的结果）"
+     },
+     "per_page": {
+      "default": 20,
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "查看一个人",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_coverage",
+   "title": "查哪些场次缺资料",
+   "description": "一段时间内哪些活动没有视频；给 expected（应该有资料的场次，如训练计划）时逐场核对有没有上传。",
+   "inputSchema": {
+    "properties": {
+     "date_from": {
+      "format": "date",
+      "type": "string"
+     },
+     "date_to": {
+      "format": "date",
+      "type": "string"
+     },
+     "expected": {
+      "anyOf": [
+       {
+        "items": {
+         "properties": {
+          "date": {
+           "format": "date",
+           "type": "string"
+          },
+          "name": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ],
+           "default": null,
+           "description": "计划里的活动名，可省"
+          }
+         },
+         "required": [
+          "date"
+         ],
+         "type": "object"
+        },
+        "maxItems": 200,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "应该有资料的场次（如训练计划、LockPlan 的日程），逐个核对有没有上传"
+     },
+     "require": {
+      "default": "video",
+      "description": "video：要有视频才算有；any：有任何文件就算",
+      "enum": [
+       "video",
+       "any"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "date_from",
+     "date_to"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "title": "查哪些场次缺资料",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_requests",
+   "title": "修改申请",
+   "description": "别人发给我的、或我发出的修改申请（改名、改活动、删除、八拍修改、活动改名）。",
+   "inputSchema": {
+    "properties": {
+     "box": {
+      "default": "received",
+      "description": "received 别人发给我的；sent 我发出的",
+      "enum": [
+       "received",
+       "sent"
+      ],
+      "type": "string"
+     },
+     "status": {
+      "default": "pending",
+      "enum": [
+       "pending",
+       "approved",
+       "rejected",
+       "all"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "修改申请",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_download",
+   "title": "下载",
+   "description": "给下载地址：一个文件直接给原文件地址；多个文件或整个活动会打成 zip（需要一会儿），之后用 download_id 查进度和地址。",
+   "inputSchema": {
+    "properties": {
+     "file_ids": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "integer"
+        },
+        "maxItems": 500,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "要下载的文件"
+     },
+     "activity_date": {
+      "anyOf": [
+       {
+        "format": "date",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "下载整个活动：日期"
+     },
+     "activity_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "下载整个活动：名称（没有名称传空串）"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "maxLength": 100,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "压缩包名字，可省"
+     },
+     "download_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "查之前发起的打包进度"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "下载",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_propose",
+   "title": "提出改动（草案）",
+   "description": "整理资料用：改名、归到活动、活动改名或合并、加去标签、移到回收站、恢复、评论、交给 LockAI 分析、处理申请。只生成草案，什么都不改；返回每一步会怎么做（direct 直接改，request 没权限会给上传者发申请，noop 已经是这样，blocked 做不了及原因）。用户确认后才能 cloud_apply。",
+   "inputSchema": {
+    "properties": {
+     "title": {
+      "description": "一句话说明这组改动，如「整理 11 月 22 日例训的视频」",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "maxLength": 1000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "为什么改；有需要发修改申请的文件时，这段话会作为附言发给上传者"
+     },
+     "ops": {
+      "description": "按顺序执行的操作",
+      "items": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "description": "给一个文件改名（显示名，桶里的原文件不动）。同一个活动里文件名不能重复。",
+         "properties": {
+          "op": {
+           "const": "rename_file",
+           "type": "string"
+          },
+          "file_id": {
+           "type": "integer"
+          },
+          "new_name": {
+           "description": "新文件名，保留扩展名",
+           "maxLength": 255,
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "file_id",
+          "new_name"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "把文件归到一个活动（日期 + 名称）。活动不存在就等于新建；当天已有同名活动就是并进去。",
+         "properties": {
+          "op": {
+           "const": "set_activity",
+           "type": "string"
+          },
+          "file_ids": {
+           "description": "文件 id 列表",
+           "items": {
+            "type": "integer"
+           },
+           "maxItems": 500,
+           "minItems": 1,
+           "type": "array"
+          },
+          "activity_date": {
+           "description": "活动日期 YYYY-MM-DD",
+           "format": "date",
+           "type": "string"
+          },
+          "activity_name": {
+           "description": "活动名称",
+           "maxLength": 200,
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "file_ids",
+          "activity_date",
+          "activity_name"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "给整个活动改名（活动里所有人的文件一起改）。改成当天已有的另一个活动名就是并进那个活动。",
+         "properties": {
+          "op": {
+           "const": "rename_activity",
+           "type": "string"
+          },
+          "activity_date": {
+           "description": "活动日期 YYYY-MM-DD",
+           "format": "date",
+           "type": "string"
+          },
+          "activity_name": {
+           "description": "现在的活动名称（没有名称的活动传空串）",
+           "maxLength": 200,
+           "type": "string"
+          },
+          "new_name": {
+           "description": "新的活动名称",
+           "maxLength": 200,
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "activity_date",
+          "activity_name",
+          "new_name"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "给文件加标签（任何成员都能给任何文件加）。",
+         "properties": {
+          "op": {
+           "const": "add_tags",
+           "type": "string"
+          },
+          "file_ids": {
+           "description": "文件 id 列表",
+           "items": {
+            "type": "integer"
+           },
+           "maxItems": 500,
+           "minItems": 1,
+           "type": "array"
+          },
+          "tags": {
+           "description": "标签名",
+           "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+           },
+           "maxItems": 20,
+           "minItems": 1,
+           "type": "array"
+          }
+         },
+         "required": [
+          "op",
+          "file_ids",
+          "tags"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "去掉文件上的标签。",
+         "properties": {
+          "op": {
+           "const": "remove_tags",
+           "type": "string"
+          },
+          "file_ids": {
+           "description": "文件 id 列表",
+           "items": {
+            "type": "integer"
+           },
+           "maxItems": 500,
+           "minItems": 1,
+           "type": "array"
+          },
+          "tags": {
+           "description": "标签名",
+           "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+           },
+           "maxItems": 20,
+           "minItems": 1,
+           "type": "array"
+          }
+         },
+         "required": [
+          "op",
+          "file_ids",
+          "tags"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "把文件移到回收站（30 天内可以恢复，之后彻底删除）。不是自己上传的会发删除申请。",
+         "properties": {
+          "op": {
+           "const": "trash",
+           "type": "string"
+          },
+          "file_ids": {
+           "description": "文件 id 列表",
+           "items": {
+            "type": "integer"
+           },
+           "maxItems": 500,
+           "minItems": 1,
+           "type": "array"
+          }
+         },
+         "required": [
+          "op",
+          "file_ids"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "把回收站里的文件恢复。上传者、删除者、管理员可以。",
+         "properties": {
+          "op": {
+           "const": "restore",
+           "type": "string"
+          },
+          "file_ids": {
+           "description": "文件 id 列表",
+           "items": {
+            "type": "integer"
+           },
+           "maxItems": 500,
+           "minItems": 1,
+           "type": "array"
+          }
+         },
+         "required": [
+          "op",
+          "file_ids"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "在文件下发一条评论（以本人的名义）。视频可以带时刻 t（秒）。",
+         "properties": {
+          "op": {
+           "const": "comment",
+           "type": "string"
+          },
+          "file_id": {
+           "type": "integer"
+          },
+          "body": {
+           "maxLength": 2000,
+           "minLength": 1,
+           "type": "string"
+          },
+          "t": {
+           "anyOf": [
+            {
+             "minimum": 0,
+             "type": "number"
+            },
+            {
+             "type": "null"
+            }
+           ],
+           "default": null,
+           "description": "视频里的时刻（秒），可省"
+          }
+         },
+         "required": [
+          "op",
+          "file_id",
+          "body"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "交给 LockAI 分析一个视频（分段、八拍、画面搜索）。占用本人每月的分析额度，结果所有人共享。",
+         "properties": {
+          "op": {
+           "const": "analyze",
+           "type": "string"
+          },
+          "file_id": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "op",
+          "file_id"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "处理别人发给本人的修改申请：同意或拒绝。",
+         "properties": {
+          "op": {
+           "const": "answer_request",
+           "type": "string"
+          },
+          "request_id": {
+           "type": "integer"
+          },
+          "approve": {
+           "type": "boolean"
+          },
+          "note": {
+           "anyOf": [
+            {
+             "maxLength": 500,
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ],
+           "default": null,
+           "description": "回复给申请人的话，可省"
+          }
+         },
+         "required": [
+          "op",
+          "request_id",
+          "approve"
+         ],
+         "type": "object"
+        }
+       ]
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "title",
+     "ops"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "title": "提出改动（草案）",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_apply",
+   "title": "执行草案",
+   "description": "执行用户已经明确同意的草案。没有用户的明确同意不要调用。同一份草案重复调用只执行一次。",
+   "inputSchema": {
+    "properties": {
+     "changeset_id": {
+      "description": "草案 id（c_ 开头）",
+      "type": "string"
+     }
+    },
+    "required": [
+     "changeset_id"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "title": "执行草案",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_discard",
+   "title": "放弃草案",
+   "description": "用户不要这份草案时调用。",
+   "inputSchema": {
+    "properties": {
+     "changeset_id": {
+      "description": "草案 id（c_ 开头）",
+      "type": "string"
+     }
+    },
+    "required": [
+     "changeset_id"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "title": "放弃草案",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_undo",
+   "title": "撤销草案",
+   "description": "撤销 7 天内执行过的草案：改回原来的名字和活动、恢复移进回收站的文件、去掉加上的标签、删掉发的评论。已经发出的申请、LockAI 分析、处理过的申请不能撤销；之后又被改过的文件会跳过。",
+   "inputSchema": {
+    "properties": {
+     "changeset_id": {
+      "description": "草案 id（c_ 开头）",
+      "type": "string"
+     }
+    },
+    "required": [
+     "changeset_id"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "title": "撤销草案",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "cloud_drafts",
+   "title": "我的草案",
+   "description": "我的草案（默认只看待确认的），找要执行或撤销的那份。",
+   "inputSchema": {
+    "properties": {
+     "status": {
+      "default": "pending",
+      "enum": [
+       "pending",
+       "applied",
+       "undone",
+       "discarded",
+       "all"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "annotations": {
+    "title": "我的草案",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   }
+  }
+ ]
+}

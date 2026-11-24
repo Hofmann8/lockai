@@ -55,6 +55,18 @@ from .sandbox import INPUTS_DIR, SandboxService, input_relpath, safe_filename
 from .search import SearchService, engine_label, normalize_search_args
 from .storage import StorageService, strip_image_processing
 from .context import compact_turn
+from .connector_cards import (
+    CONFIRM_REQUIRED,
+    DRAFT_CARD_NOTE,
+    GATE_NOTE,
+    SUMMARY_CHARS,
+    card_action,
+    collect_previews,
+    history_line,
+    is_draft,
+    shorten,
+)
+from .connectors import Connector, ConnectorHub, RemoteTool
 from .video import (
     POLL_SECONDS as VIDEO_POLL_SECONDS,
     TIMEOUT_SECONDS as VIDEO_TIMEOUT_SECONDS,
@@ -144,6 +156,7 @@ class AIService:
     sandbox: SandboxService | None = None
     music: MusicService | None = None
     video: VideoService | None = None
+    connectors: ConnectorHub | None = None
 
     def __init__(self):
         self.llm = LLMService()
@@ -161,6 +174,8 @@ class AIService:
             self.tools = self.tools + [VIDEO_TOOL]
         from .usage import UsageService
         self.usage = UsageService()
+        # 外接服务（connectors.json）：工具按用户的令牌拉，每轮回答临时并进来
+        self.connectors = ConnectorHub()
         # 沙箱任务一步一个命令，做个 PPT 要十几轮，一次要一整套物料的能到八九十轮。
         # 这是没在 models.json 里单独配 max_tool_rounds 的模型的默认值（免费的 Scooby 配得更多）；
         # 较早的轮次会压缩（services/context.py），快到上限前提醒模型收尾，兜底的是单条回答的时间上限（runs.py）和额度
@@ -208,8 +223,12 @@ class AIService:
         files: list | None = None,
         delivery: str | None = None,
         control: Any = None,
+        auth: Any = None,
+        action: dict | None = None,
     ) -> Generator[dict[str, Any], None, None]:
-        """control：后台运行的这一轮（services/runs.py 的 Run），有 should_stop() 和 stop_reason"""
+        """control：后台运行的这一轮（services/runs.py 的 Run），有 should_stop() 和 stop_reason。
+        auth：登录的用户（services/lockauth.py 的 AuthUser），调外接服务时用 auth.token_for(服务) 换令牌。
+        action：用户在外接工具卡片上点了确认 / 放弃（{message_id, trace_index, choice}），先执行再让模型总结"""
         requested_model_id = self.normalize_chat_model_id(model_id)
         runtime_model_id = requested_model_id
         session = ChatSession.query.get(session_id) if session_id else None
@@ -239,10 +258,13 @@ class AIService:
 
         content_parts: list[str] = []
         tool_trace: list[dict[str, Any]] = []
+        # 外接服务的工具按这个用户的令牌拉（有缓存），这一轮并进工具列表
+        catalog = self._connector_catalog(auth)
+        chat_tools = self.tools + [tool.function() for _, tools in catalog for tool in tools]
         # 这一轮回答里跨工具调用共享的东西：沙箱连接、当前附件、等着给模型看的图片
         turn: dict[str, Any] = {
             "session": session, "files": files or [], "images": images or [], "sandbox": None, "pending_images": [],
-            "control": control,
+            "control": control, "auth": auth,
             # 派活（delegate）用：执行助手是哪个模型、用户原话、回答正文（执行助手的步骤标记要插进来）
             "delegate_to": self._delegate_target(cfg), "user_message": message, "content_parts": content_parts,
         }
@@ -257,14 +279,26 @@ class AIService:
             current_user_message_id=current_message_id,
             files=files or [],
             delivery=delivery,
+            extra_system=self._connector_prompt(catalog),
         )
         llm_messages = self._preprocess_vision_if_blind(llm_messages, cfg)
 
         try:
+            if action and session:
+                yield from self._run_card_action(
+                    action,
+                    session=session,
+                    tool_trace=tool_trace,
+                    assistant_message_id=assistant_message_id,
+                    user_id=user_id,
+                    llm_messages=llm_messages,
+                    content_parts=content_parts,
+                    turn=turn,
+                )
             if self._should_stream_chat(cfg):
                 completed = yield from self._noting_errors(turn, self._chat_with_stream(
                     reasoning_state=reasoning_state,
-                    tools=self.tools + [DELEGATE_TOOL] if turn["delegate_to"] else None,
+                    tools=chat_tools + [DELEGATE_TOOL] if turn["delegate_to"] else chat_tools,
                     llm_messages=llm_messages,
                     model_id=runtime_model_id,
                     effective_thinking=effective_thinking,
@@ -294,6 +328,7 @@ class AIService:
                     content_parts=content_parts,
                     billable=billable,
                     turn=turn,
+                    tools=chat_tools,
                 ))
             if completed == STOPPED:
                 yield from self._finish_stopped(
@@ -869,12 +904,13 @@ class AIService:
         content_parts: list[str],
         billable: bool = False,
         turn: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         turn = turn if turn is not None else {"pending_images": []}
         runtime = self.llm.provider_runtime.build_state(
             messages=llm_messages,
             model_id=model_id,
-            tools=self.tools,
+            tools=tools if tools is not None else self.tools,
             enable_thinking=effective_thinking,
             reasoning_effort=reasoning_effort,
         )
@@ -1053,6 +1089,16 @@ class AIService:
         name = str(call.get("name") or "").strip()
         arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
         print(f"[Chat] tool_call: {name}({json.dumps(arguments, ensure_ascii=False)[:300]})")
+
+        remote = self.connectors.lookup(name) if self.connectors else None
+        if remote:
+            return (yield from self._run_connector(
+                remote[0], remote[1], arguments,
+                tool_trace=tool_trace,
+                assistant_message_id=assistant_message_id,
+                turn=turn if turn is not None else {},
+                confirmed=bool(call.get("confirmed")),
+            ))
 
         if name == "shell":
             return (yield from self._run_shell(
@@ -1388,6 +1434,201 @@ class AIService:
             }, ensure_ascii=False)
 
         return "不支持的工具调用。"
+
+    # ------------------------------------------------------------------
+    # 外接服务（LockCloud 等，services/connectors.py）
+    # ------------------------------------------------------------------
+
+    def _connector_catalog(self, auth: Any) -> list[tuple[Connector, list[RemoteTool]]]:
+        if not self.connectors or not auth:
+            return []
+        try:
+            catalog = self.connectors.catalog(auth.token_for)
+        except Exception as exc:
+            print(f"[Connector] 取工具列表异常: {type(exc).__name__}: {exc}")
+            return []
+        offered = {c.name: len(tools) for c, tools in catalog}
+        for c in self.connectors.connectors:
+            if c.name not in offered:
+                print(f"[Connector] 这一轮没有 {c.name} 的工具（{c.last_error or '还没拉到'}）")
+        return catalog
+
+    @staticmethod
+    def _connector_prompt(catalog: list[tuple[Connector, list[RemoteTool]]]) -> str:
+        """系统提示词里关于外接服务的部分：一句介绍 + 对方给的使用说明（initialize 的 instructions）"""
+        parts = []
+        for connector, tools in catalog:
+            block = "\n".join(x for x in (connector.prompt, connector.instructions) if x)
+            if any(t.destructive for t in tools):
+                block = f"{block}\n{GATE_NOTE}" if block else GATE_NOTE
+            if block:
+                parts.append(block)
+        return "\n\n".join(parts)
+
+    def _run_connector(
+        self,
+        connector: Connector,
+        tool: RemoteTool,
+        arguments: dict[str, Any],
+        *,
+        tool_trace: list[dict[str, Any]],
+        assistant_message_id: str,
+        turn: dict[str, Any],
+        confirmed: bool = False,
+    ):
+        """转发一次 tools/call，结果原样交给模型。执行类（destructiveHint）的工具，模型调用时不执行，
+        只出确认卡片；用户点了确认才走到这里的 confirmed=True"""
+        trace: dict[str, Any] = {
+            "kind": "connector",
+            "id": f"cn-{uuid.uuid4().hex[:10]}",
+            "service": connector.name,
+            "tool": tool.name,
+            "title": tool.title,
+            "arguments": arguments,
+            "status": "running",
+        }
+        tool_trace.append(trace)
+        yield {
+            "_append_marker": True,
+            "type": "connector_start",
+            "message_id": assistant_message_id,
+            "id": trace["id"],
+            "service": connector.name,
+            "tool": tool.name,
+            "title": tool.title,
+            "arguments": arguments,
+        }
+
+        if tool.destructive and not confirmed:
+            trace.update(status="done", success=True, confirm={"tool": tool.name})
+            draft = self._known_draft(connector, arguments, tool_trace, turn)
+            if draft:
+                trace["draft"] = draft
+            yield self._connector_end(trace, assistant_message_id)
+            return CONFIRM_REQUIRED.format(title=tool.title)
+
+        auth = turn.get("auth")
+        outcome = connector.call(auth.token_for(connector.audience) if auth else "", tool.name, arguments)
+        trace["status"] = "done"
+        trace["success"] = not outcome.is_error
+        trace["summary"] = shorten(outcome.text, SUMMARY_CHARS)
+        if outcome.is_error:
+            trace["error"] = shorten(outcome.text, 300)
+            if outcome.failure:
+                trace["failure"] = outcome.failure
+        if is_draft(outcome.data):
+            trace["draft"] = outcome.data
+        previews = collect_previews(outcome.data)
+        if previews:
+            trace["previews"] = previews
+        yield self._connector_end(trace, assistant_message_id)
+
+        text = outcome.text
+        draft = trace.get("draft")
+        if draft and draft.get("status") == "pending" and connector.drafts.get("apply"):
+            text += DRAFT_CARD_NOTE.format(apply=connector.drafts["apply"])
+        return text
+
+    @staticmethod
+    def _connector_end(trace: dict[str, Any], assistant_message_id: str) -> dict[str, Any]:
+        event = {"type": "connector_end", "message_id": assistant_message_id, "id": trace["id"],
+                 "success": bool(trace.get("success"))}
+        for key in ("error", "failure", "draft", "previews", "confirm"):
+            if trace.get(key):
+                event[key] = trace[key]
+        return event
+
+    def _known_draft(
+        self, connector: Connector, arguments: dict[str, Any], tool_trace: list[dict[str, Any]], turn: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """要执行 / 撤销的那份草案之前出现过的话，把它的内容带进确认卡片（先看这条回答，再往前翻会话）"""
+        draft_id = arguments.get(connector.drafts.get("argument") or "id")
+        if not draft_id:
+            return None
+
+        def match(traces: list[Any]) -> dict[str, Any] | None:
+            for item in reversed(traces):
+                draft = item.get("draft") if isinstance(item, dict) else None
+                if isinstance(draft, dict) and draft.get("id") == draft_id:
+                    return draft
+            return None
+
+        found = match(tool_trace)
+        session = turn.get("session")
+        if found or not session:
+            return found
+        for message in (ChatMessage.query.filter_by(session_id=session.id, role="assistant")
+                        .order_by(ChatMessage.created_at.desc()).limit(30)):
+            try:
+                found = match(json.loads(message.tool_trace or "[]"))
+            except ValueError:
+                continue
+            if found:
+                return found
+        return None
+
+    def _run_card_action(
+        self,
+        action: dict[str, Any],
+        *,
+        session: ChatSession,
+        tool_trace: list[dict[str, Any]],
+        assistant_message_id: str,
+        user_id: str | None,
+        llm_messages: list[dict[str, Any]],
+        content_parts: list[str],
+        turn: dict[str, Any],
+    ):
+        """用户在外接工具的卡片上点了确认 / 放弃：不经过模型，直接执行；执行结果作为这条回答的第一张卡片，
+        同时以工具调用的形式交给模型，由它接着总结"""
+        message_id = str(action.get("message_id") or "")
+        choice = "confirm" if action.get("choice") == "confirm" else "cancel"
+        target = ChatMessage.query.get(message_id) if message_id else None
+        try:
+            traces = json.loads(target.tool_trace or "[]") if target and target.session_id == session.id else []
+        except ValueError:
+            traces = []
+        index = action.get("trace_index")
+        trace = traces[index] if isinstance(index, int) and 0 <= index < len(traces) else None
+        connector = self.connectors.by_name(str(trace.get("service"))) if trace and self.connectors else None
+        if not trace or trace.get("kind") != "connector" or not connector:
+            llm_messages.append({"role": "system", "content": "用户点的卡片已经找不到了，什么都没有执行。"})
+            return
+        try:
+            planned = card_action(trace, choice, connector.drafts)
+        except ValueError as exc:
+            llm_messages.append({"role": "system", "content": f"{exc}，这次什么都没有执行。"})
+            return
+
+        # 先记下决定：卡片上的按钮随之消失，刷新也不会再出来
+        trace["decision"] = "confirmed" if choice == "confirm" else "cancelled"
+        target.tool_trace = json.dumps(traces, ensure_ascii=False)
+        db.session.commit()
+        yield {"type": "card_decided", "message_id": message_id, "trace_index": index, "decision": trace["decision"]}
+        if planned is None:
+            return
+
+        name, arguments = planned
+        auth = turn.get("auth")
+        if not connector.find(name) and auth:
+            connector.tools(lambda: auth.token_for(connector.audience))
+        call = {"id": f"call_card_{uuid.uuid4().hex[:12]}", "name": name, "arguments": arguments, "confirmed": True}
+        llm_messages.append({"role": "assistant", "content": None, "tool_calls": self._build_tool_calls_for_history([call])})
+        if not connector.find(name):
+            result = f"{connector.name} 暂时不可用，没有执行。"
+        else:
+            result = yield from self._stream_tool_call_result(
+                call=call,
+                tool_trace=tool_trace,
+                assistant_message_id=assistant_message_id,
+                user_id=user_id,
+                session_id=session.id,
+                current_user_images=[],
+                current_user_message_id=None,
+                content_parts=content_parts,
+                turn=turn,
+            )
+        llm_messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
     # ------------------------------------------------------------------
     # 音乐（Suno）：作曲、编辑、分轨、音效共用一套流程
@@ -2239,10 +2480,13 @@ class AIService:
         current_user_message_id: str | None,
         files: list[dict[str, Any]] | None = None,
         delivery: str | None = None,
+        extra_system: str = "",
     ) -> list[dict[str, Any]]:
         cfg = self.llm.get_model_config(model_id)
         prompt_id = str(cfg.get("prompt_id") or model_id)
         system_prompt = f"{get_system_prompt(prompt_id)}\n\n{current_time_context()}"
+        if extra_system:
+            system_prompt = f"{system_prompt}\n\n{extra_system}"
         if self._sandbox_ready():
             system_prompt = f"{system_prompt}\n\n{SANDBOX_INSTRUCTION}\n{delivery_preference(delivery)}"
             if self._delegate_target(cfg):
@@ -2458,6 +2702,10 @@ class AIService:
                 result = "后台运行" if item.get("background") else (f"exit {code}" if code is not None else status)
                 suffix = f"；交付 {', '.join(files)}" if files else ""
                 lines.append(f"- shell: {command} → {result}{suffix}")
+                continue
+
+            if kind == "connector":
+                lines.append(history_line(item))
                 continue
 
             if kind == "video":

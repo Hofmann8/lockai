@@ -211,7 +211,65 @@ export interface VideoToolTrace {
   durationSeconds?: number;
 }
 
-export type ToolTrace = SearchToolTrace | ImageGenToolTrace | ShellToolTrace | TaskToolTrace | MusicToolTrace | VideoToolTrace;
+/** 外接服务（LockCloud 等）草案里的一步：direct 直接改，request 发修改申请，noop 已是这样，blocked 做不了 */
+export interface ConnectorDraftPart {
+  mode: string;
+  reason?: string;
+  count?: number;
+  files?: string[];
+}
+
+export interface ConnectorDraft {
+  id: string;
+  title: string;
+  /** pending / expired / applying / applied / discarded / undoing / undone */
+  status: string;
+  link?: string;
+  expires_at?: string;
+  steps: { step: number; title: string; parts: ConnectorDraftPart[] }[];
+  result?: { step: number; mode?: string; ok?: number; skipped?: number; failed?: string[]; note?: string }[];
+  can_undo?: boolean;
+}
+
+export interface ConnectorPreview {
+  url: string;
+  link?: string;
+  label?: string;
+}
+
+export interface ConnectorToolTrace {
+  kind: 'connector';
+  id: string;
+  /** 服务名，如 LockCloud */
+  service: string;
+  tool: string;
+  /** 工具的标题（annotations.title），如「列出活动」 */
+  title: string;
+  arguments?: Record<string, unknown>;
+  status: 'running' | 'done';
+  success?: boolean;
+  error?: string;
+  /** auth：登录过期；unavailable：服务连不上 */
+  failure?: string;
+  draft?: ConnectorDraft;
+  previews?: ConnectorPreview[];
+  /** 模型调了执行类的工具，还没执行，等用户在卡片上点确认 */
+  confirm?: { tool: string };
+  /** 用户在卡片上点过的 */
+  decision?: 'confirmed' | 'cancelled';
+  preamble?: string;
+  startedAtMs?: number;
+  durationSeconds?: number;
+}
+
+/** 用户在外接工具卡片上点确认 / 放弃 */
+export interface CardAction {
+  message_id: string;
+  trace_index: number;
+  choice: 'confirm' | 'cancel';
+}
+
+export type ToolTrace = SearchToolTrace | ImageGenToolTrace | ShellToolTrace | TaskToolTrace | MusicToolTrace | VideoToolTrace | ConnectorToolTrace;
 
 export interface ChatMessage {
   id: string;
@@ -274,6 +332,8 @@ export interface ChatRequest {
   delivery?: 'quality' | 'editable';
   /** 同时回答已满时，用户选了要停下的那段对话 */
   evict?: string;
+  /** 用户在外接工具卡片上点了确认 / 放弃 */
+  action?: CardAction;
 }
 
 export interface ChatResponse {
@@ -382,6 +442,37 @@ export interface StreamTaskEndEvent {
   success: boolean;
   report?: string;
   seconds?: number;
+}
+
+export interface StreamConnectorStartEvent {
+  type: 'connector_start';
+  message_id?: string;
+  id: string;
+  service: string;
+  tool: string;
+  title: string;
+  arguments?: Record<string, unknown>;
+  preamble?: string;
+}
+
+export interface StreamConnectorEndEvent {
+  type: 'connector_end';
+  message_id?: string;
+  id: string;
+  success: boolean;
+  error?: string;
+  failure?: string;
+  draft?: ConnectorDraft;
+  previews?: ConnectorPreview[];
+  confirm?: { tool: string };
+}
+
+/** 卡片上的确认 / 放弃生效了（message_id 是那张卡片所在的消息） */
+export interface StreamCardDecidedEvent {
+  type: 'card_decided';
+  message_id: string;
+  trace_index: number;
+  decision: 'confirmed' | 'cancelled';
 }
 
 export interface StreamVideoStartEvent {
@@ -542,6 +633,9 @@ export type StreamEvent =
   | StreamVideoStartEvent
   | StreamVideoProgressEvent
   | StreamVideoEndEvent
+  | StreamConnectorStartEvent
+  | StreamConnectorEndEvent
+  | StreamCardDecidedEvent
   | StreamMessageEndEvent
   | StreamTitleUpdateEvent
   | StreamResumeEvent
@@ -560,6 +654,7 @@ export interface AuthState {
     name: string;
     email: string;
     avatarUrl?: string;
+    isAdmin?: boolean;
   };
 }
 

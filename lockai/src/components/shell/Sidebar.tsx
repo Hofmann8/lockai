@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import type { AuthState, ChatSession } from '@/types';
 import type { ChatActivity } from '@/components/AppShell';
-import { fetchUserAvatar, getAuthState, getSignedUrlExpiry, isSignedUrlExpired, logout, updateAvatarUrl } from '@/lib/auth';
+import { getAuthState, logout, onAuthStateChange } from '@/lib/auth';
 import { useTheme, type Theme } from '@/lib/theme';
 import { cn, modKey } from '@/lib/cn';
 import { LockMark, Wordmark } from '@/components/brand/LockMark';
@@ -82,63 +82,18 @@ function groupSessions(sessions: ChatSession[]) {
 function useAvatar() {
   const [user, setUser] = useState<AuthState['user']>(undefined);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const refreshing = useRef(false);
-  const erroredFor = useRef<string | null>(null);
-  const urlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    urlRef.current = avatarUrl;
-  }, [avatarUrl]);
-
-  const refresh = useCallback(async (force = false) => {
-    if (refreshing.current) return;
-    const current = urlRef.current;
-    if (!force && current && !isSignedUrlExpired(current)) return;
-    refreshing.current = true;
-    try {
-      const url = await fetchUserAvatar('avatarmd');
-      if (url) {
-        erroredFor.current = null;
-        setAvatarUrl(url);
-        updateAvatarUrl(url);
-      } else if (force && current) {
-        setAvatarUrl(null);
-        updateAvatarUrl(null);
-      }
-    } finally {
-      refreshing.current = false;
-    }
+    const sync = (state: AuthState) => {
+      setUser(state.user);
+      setAvatarUrl(state.user?.avatarUrl || null);
+    };
+    sync(getAuthState());
+    return onAuthStateChange(sync);
   }, []);
 
-  useEffect(() => {
-    const auth = getAuthState();
-    setUser(auth.user);
-    const initial = auth.user?.avatarUrl || null;
-    setAvatarUrl(initial);
-    urlRef.current = initial;
-    void refresh(false);
-  }, [refresh]);
-
-  // 签名链接过期前 5 分钟续签
-  useEffect(() => {
-    if (!avatarUrl) return;
-    const expiresAt = getSignedUrlExpiry(avatarUrl);
-    if (!expiresAt) return;
-    const timer = window.setTimeout(() => void refresh(true), Math.max(0, expiresAt - 5 * 60 * 1000 - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [avatarUrl, refresh]);
-
-  const onError = useCallback(() => {
-    const current = urlRef.current;
-    if (!current) return;
-    if (erroredFor.current === current) {
-      setAvatarUrl(null);
-      updateAvatarUrl(null);
-      return;
-    }
-    erroredFor.current = current;
-    void refresh(true);
-  }, [refresh]);
+  // 头像加载失败就显示首字母
+  const onError = useCallback(() => setAvatarUrl(null), []);
 
   return { user, avatarUrl, onError };
 }
@@ -404,8 +359,7 @@ function UserMenu({ onOpenSettings, onOpenShortcuts, compact }: { onOpenSettings
           label="退出登录"
           onSelect={() => {
             setOpen(false);
-            logout();
-            router.push('/');
+            void logout().then(() => router.push('/'));
           }}
         />
       </Popover>

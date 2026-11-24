@@ -161,7 +161,11 @@ class LLMService:
         extra_payload: dict[str, Any] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         """流式对话。配了 fallback 的模型：主供应商在吐出任何内容之前就失败（should_fall_back），
-        同一个请求换回退重发一次；已经开始输出后再断就不换了，免得用户看到前半段重复。"""
+        或者没吐任何内容、也没给结束原因就把流关了，同一个请求换回退重发一次；
+        已经开始输出后再断就不换了，免得用户看到前半段重复。
+
+        「开始输出」指正文、思考、工具调用或结束原因。在这之前的用量、只带 role 的空 delta 先压着，
+        换回退时一起丢掉，不换时原样补发。"""
         cfg = self.get_model_config(model)
         candidates = self.chat_candidates(cfg)
         if not candidates:
@@ -171,6 +175,7 @@ class LLMService:
         for index, attempt in enumerate(candidates):
             last = index == len(candidates) - 1
             started = False
+            held: list[dict[str, Any]] = []
             events = self._stream_once(
                 attempt,
                 messages,
@@ -188,12 +193,33 @@ class LLMService:
                         nxt = candidates[index + 1]
                         print(f"[LLM] {attempt.get('model')} 失败（{event.get('content')}），改用回退 {nxt.get('model')} @ {nxt.get('api_base')}")
                         break
-                    started = True
+                    if not started and event.get("type") != "error" and not self._is_output(event):
+                        held.append(event)
+                        continue
+                    if not started:
+                        started = True
+                        yield from held
+                        held.clear()
                     yield event
                 else:
+                    if not started and not last:
+                        nxt = candidates[index + 1]
+                        print(f"[LLM] {attempt.get('model')} 没有输出就结束了，改用回退 {nxt.get('model')} @ {nxt.get('api_base')}")
+                        continue
+                    yield from held
                     return
             finally:
                 events.close()
+
+    @staticmethod
+    def _is_output(event: dict[str, Any]) -> bool:
+        """这个流事件是否算模型已经开始回答：正文、思考、工具调用或结束原因"""
+        if event.get("type") != "delta":
+            return False
+        if event.get("finish_reason"):
+            return True
+        delta = event.get("delta") or {}
+        return bool(delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or delta.get("tool_calls"))
 
     def _stream_once(
         self,
@@ -238,11 +264,14 @@ class LLMService:
                         yield {"type": "error", "content": f"API 请求失败: {response.status_code}", "status": response.status_code}
                         return
 
+                    lines, done, finished = 0, False, False
                     for line in response.iter_lines():
                         if not line or not line.startswith("data: "):
                             continue
+                        lines += 1
                         data_str = line[6:]
                         if data_str == "[DONE]":
+                            done = True
                             break
                         try:
                             data = json.loads(data_str)
@@ -254,11 +283,14 @@ class LLMService:
                         if not choices:
                             continue
                         choice = choices[0]
+                        finished = finished or bool(choice.get("finish_reason"))
                         yield {
                             "type": "delta",
                             "delta": choice.get("delta", {}),
                             "finish_reason": choice.get("finish_reason"),
                         }
+                    if not finished:
+                        print(f"[LLM] {cfg.get('model')} 的流没有结束原因就关了（数据 {lines} 行，{'有' if done else '没有'} [DONE]）")
         except httpx.TimeoutException:
             yield {"type": "error", "content": "请求超时"}
         except Exception as exc:
@@ -549,14 +581,14 @@ class LLMService:
                 "id": "campbell",
                 "name": "Campbell 3.0",
                 "description": "深度推理与复杂任务处理",
-                "model": "gpt-6-astra",
+                "model": "gpt-6.2-astra",
                 "api_base": self.legacy_api_base,
                 "api_key": os.environ.get("RELAY_API_KEY", ""),
                 "provider": "openai-compatible",
                 "transport": "openai-compatible",
                 "thinking_mode": "optional",
                 "default_thinking": True,
-                # 中转站的 gpt-6-astra 有的通道不认 max，最高只用 xhigh
+                # 中转站的 astra 有的通道不认 max，最高只用 xhigh
                 "thinking_levels": {"fast": "low", "standard": "high", "deep": "xhigh"},
                 "billable": True,
                 "identity_guard": True,
@@ -614,9 +646,9 @@ class LLMService:
             {
                 "id": "image_generator",
                 "name": "Campbell 3.0 Image",
-                "description": "绘图与修图（gpt-image-2.5-sunburst）",
-                "model": "gpt-image-2.5-sunburst",
-                "edit_model": "gpt-image-2.5-sunburst",
+                "description": "绘图与修图（gpt-image-2.6-sunburst）",
+                "model": "gpt-image-2.6-sunburst",
+                "edit_model": "gpt-image-2.6-sunburst",
                 "api_base": self.legacy_api_base,
                 "image_api_key_env": "RELAY_API_KEY",
                 "provider": "openai-image",

@@ -13,15 +13,19 @@ import uuid
 from urllib.parse import quote
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 from dotenv import load_dotenv
-from fastapi import Body, FastAPI, File, Form, Request, UploadFile
+from authlib.integrations.starlette_client import OAuth, OAuthError
+from fastapi import Body, Depends, FastAPI, File, Form, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import inspect, text
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.sessions import SessionMiddleware
 
 from database import db
 from desktop_routes import create_desktop_router
@@ -38,6 +42,7 @@ from schemas import (
     SuggestionsBody,
     UploadImageBody,
 )
+from services import lockauth
 from services.ai import AIService
 from services.asr import ASRService, ASRServiceError, RealtimeASRSessionManager
 from services.sandbox import guess_mime, safe_filename, safe_relpath
@@ -153,11 +158,52 @@ class DatabaseScopeMiddleware:
 
 app = FastAPI(title="LockAI API", version="1.1.0")
 app.add_middleware(DatabaseScopeMiddleware)
+class _OAuthStateCookie:
+    """登录跳转期间（去 LockAuth 再回来）存 state、nonce、PKCE 的签名 cookie，十分钟有效。
+    Starlette 的 SessionMiddleware 只能在启动时定死加不加 Secure；这里按每个请求实际是不是 https
+    选一个（和 lockai_session 一样看 X-Forwarded-Proto），线上加 Secure，本机 http 开发不加"""
+
+    def __init__(self, app):
+        options = {"secret_key": lockauth.middleware_secret(), "session_cookie": "lockai_oauth",
+                   "max_age": 600, "same_site": "lax"}
+        self.secure = SessionMiddleware(app, https_only=True, **options)
+        self.plain = SessionMiddleware(app, **options)
+
+    async def __call__(self, scope, receive, send):
+        headers = dict(scope.get("headers") or [])
+        proto = headers.get(b"x-forwarded-proto", b"").decode("latin-1").split(",")[0].strip()
+        https = (proto or scope.get("scheme", "")) in ("https", "wss")
+        await (self.secure if https else self.plain)(scope, receive, send)
+
+
+app.add_middleware(_OAuthStateCookie)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def _same_site_writes(request: Request, call_next):
+    """凭登录 cookie 的写请求只收自己前端发来的（防跨站伪造请求；SameSite=Lax 之外再挡一层）"""
+    if request.method not in ("GET", "HEAD", "OPTIONS") and lockauth.COOKIE in request.cookies:
+        origin = request.headers.get("origin")
+        if origin and origin not in CORS_ORIGINS:
+            return JSONResponse({"error": "不允许的来源"}, status_code=403)
+    return await call_next(request)
+
+
+oauth = OAuth()
+oauth.register(
+    "lockauth",
+    server_metadata_url=f"{lockauth.ISSUER}/.well-known/openid-configuration",
+    client_id=lockauth.CLIENT_ID,
+    client_secret=lockauth.client_secret(),
+    client_kwargs={"scope": lockauth.SCOPE, "code_challenge_method": "S256",
+                   "token_endpoint_auth_method": "client_secret_basic"},
 )
 
 
@@ -193,6 +239,78 @@ def _empty(body) -> bool:
     return body is None or body.is_empty()
 
 
+# ============ 身份：LockAuth 登录（OIDC 授权码 + PKCE，在后端完成），之后凭 cookie 认人 ============
+
+# 用户以登录会话为准，不信请求体、地址里的 user_id
+User = Annotated[lockauth.AuthUser, Depends(lockauth.current_user)]
+
+
+def _front(request: Request) -> str:
+    return lockauth.SITES.get(lockauth.public_base(request) or "", "")
+
+
+def _login_failed(request: Request, reason: str) -> RedirectResponse:
+    print(f"[Auth] 登录没成功: {reason}")
+    return RedirectResponse(f"{_front(request)}/?auth_error=1", status_code=302)
+
+
+@app.get("/api/auth/login")
+async def auth_login(request: Request, next: str | None = None):
+    """去 LockAuth 登录；next 是登录后回到的前端路径"""
+    base = lockauth.public_base(request)
+    if not base:
+        return error("不支持从这个地址登录", 400)
+    request.session["lockai_next"] = lockauth.safe_next(next)
+    return await oauth.lockauth.authorize_redirect(request, f"{base}/api/auth/callback")
+
+
+@app.get("/api/auth/callback")
+async def auth_callback(request: Request):
+    """LockAuth 跳回来：用授权码换令牌、校验 ID 令牌（签名、iss、aud、nonce），建登录会话"""
+    base = lockauth.public_base(request)
+    if not base:
+        return error("不支持从这个地址登录", 400)
+    if request.query_params.get("error"):
+        return _login_failed(request, str(request.query_params.get("error")))
+    if request.query_params.get("iss") != lockauth.ISSUER:  # RFC 9207：确认是 LockAuth 发的授权码
+        return _login_failed(request, f"iss 不对: {request.query_params.get('iss')}")
+    try:
+        token = await oauth.lockauth.authorize_access_token(request)
+    except OAuthError as exc:
+        return _login_failed(request, f"{exc.error}: {exc.description}")
+    claims = token.get("userinfo") or {}
+    if not claims.get("sub"):
+        return _login_failed(request, "ID 令牌里没有 sub")
+    cookie = await run_in_threadpool(lockauth.create_session, token, claims, request)
+    target = lockauth.safe_next(request.session.pop("lockai_next", None))
+    response = RedirectResponse(f"{lockauth.SITES[base]}{target}", status_code=302)
+    response.set_cookie(
+        lockauth.COOKIE, cookie, max_age=lockauth.SESSION_DAYS * 86400, path="/",
+        httponly=True, secure=base.startswith("https://"), samesite="lax",
+    )
+    return response
+
+
+@app.get("/api/auth/me")
+def auth_me(user: User):
+    return {"user": user.profile()}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    """退出 LockAI：作废这个会话在 LockAuth 的续期令牌，删会话（LockAuth 本身的登录不动）"""
+    lockauth.end_session(request.cookies.get(lockauth.COOKIE))
+    response = JSONResponse({"success": True})
+    response.delete_cookie(lockauth.COOKIE, path="/")
+    return response
+
+
+def _own_session(session_id: str | None, user: lockauth.AuthUser) -> ChatSession | None:
+    """这个用户自己的会话；别人的当作不存在"""
+    session = ChatSession.query.get(session_id) if session_id else None
+    return session if session and str(session.user_id) == user.id else None
+
+
 # ============ 模型与配额 ============
 
 @app.get("/api/models")
@@ -202,22 +320,20 @@ def get_models():
 
 
 @app.get("/api/usage")
-def get_usage(user_id: str | None = None):
+def get_usage(user: User):
     """获取 Campbell 配额用量"""
-    if not user_id:
-        return error("缺少 user_id", 400)
-    return ai_service.usage.get_summary(user_id)
+    return ai_service.usage.get_summary(user.id)
 
 
 @app.post("/api/settings/watermark")
-def record_watermark_choice(request: Request, body: WatermarkBody):
+def record_watermark_choice(request: Request, body: WatermarkBody, user: User):
     """记下用户开关图片水印（关闭前前端已经弹窗讲明标识义务，用户确认后才调这里）。记成功了前端才改设置"""
-    if not body.user_id or body.enabled is None:
-        return error("缺少 user_id 或 enabled", 400)
+    if body.enabled is None:
+        return error("缺少 enabled", 400)
     forwarded = request.headers.get("x-forwarded-for", "")
     ip = (forwarded.split(",")[0].strip() or (request.client.host if request.client else "")) or None
     db.session.add(WatermarkChoice(
-        user_id=body.user_id, enabled=body.enabled, ip=ip,
+        user_id=user.id, enabled=body.enabled, ip=ip,
         user_agent=(request.headers.get("user-agent") or "")[:300] or None,
     ))
     db.session.commit()
@@ -227,11 +343,9 @@ def record_watermark_choice(request: Request, body: WatermarkBody):
 # ============ Session APIs ============
 
 @app.get("/api/sessions")
-def get_sessions(user_id: str | None = None):
+def get_sessions(user: User):
     """获取用户的所有会话"""
-    if not user_id:
-        return error("缺少 user_id", 400)
-
+    user_id = user.id
     sessions = (
         ChatSession.query.filter_by(user_id=user_id)
         .order_by(ChatSession.pinned.desc(), ChatSession.updated_at.desc())
@@ -243,15 +357,12 @@ def get_sessions(user_id: str | None = None):
 
 
 @app.post("/api/sessions")
-def create_session(body: CreateSessionBody | None = None):
+def create_session(user: User, body: CreateSessionBody | None = None):
     """创建新会话"""
     body = body or CreateSessionBody()
-    if not body.user_id:
-        return error("缺少 user_id", 400)
-
     session = ChatSession(
         id=str(uuid.uuid4()),
-        user_id=body.user_id,
+        user_id=user.id,
         title=body.title,
         model_id=ai_service.normalize_chat_model_id(body.model_id),
     )
@@ -261,9 +372,9 @@ def create_session(body: CreateSessionBody | None = None):
 
 
 @app.get("/api/sessions/{session_id}")
-def get_session(session_id: str):
+def get_session(session_id: str, user: User):
     """获取会话详情（包含消息）"""
-    session = ChatSession.query.get(session_id)
+    session = _own_session(session_id, user)
     if not session:
         return error("会话不存在", 404)
 
@@ -276,9 +387,9 @@ def get_session(session_id: str):
 
 
 @app.put("/api/sessions/{session_id}")
-def update_session(session_id: str, body: UpdateSessionBody | None = None):
+def update_session(session_id: str, user: User, body: UpdateSessionBody | None = None):
     """更新会话（标题 / 模型）"""
-    session = ChatSession.query.get(session_id)
+    session = _own_session(session_id, user)
     if not session:
         return error("会话不存在", 404)
 
@@ -305,9 +416,9 @@ def update_session(session_id: str, body: UpdateSessionBody | None = None):
 
 
 @app.post("/api/sessions/{session_id}/generate-title")
-def generate_session_title(session_id: str, body: GenerateTitleBody | None = None):
+def generate_session_title(session_id: str, user: User, body: GenerateTitleBody | None = None):
     """用 AI 生成会话标题"""
-    session = ChatSession.query.get(session_id)
+    session = _own_session(session_id, user)
     if not session:
         return error("会话不存在", 404)
 
@@ -345,9 +456,9 @@ def _session_only_image_keys(session: ChatSession) -> set[str]:
 
 
 @app.delete("/api/sessions/{session_id}")
-def delete_session(session_id: str):
+def delete_session(session_id: str, user: User):
     """删除会话（同时清理只属于这个会话的图片）"""
-    session = ChatSession.query.get(session_id)
+    session = _own_session(session_id, user)
     if not session:
         return error("会话不存在", 404)
 
@@ -367,12 +478,12 @@ def delete_session(session_id: str):
 
 
 @app.post("/api/sessions/{session_id}/branch")
-def branch_session(session_id: str, body: TruncateBody | None = None):
+def branch_session(session_id: str, user: User, body: TruncateBody | None = None):
     """
     从某条消息处分叉出一个新会话：复制这条消息及之前的全部消息，原会话不动。
     exclusive 时不含这条消息本身：重试 / 改写重发走这里，原来那条回答（可能做了一半的产物）留在原会话里。
     """
-    source = ChatSession.query.get(session_id)
+    source = _own_session(session_id, user)
     if not source:
         return error("会话不存在", 404)
 
@@ -419,16 +530,18 @@ def branch_session(session_id: str, body: TruncateBody | None = None):
 
 
 @app.get("/api/users/{user_id}/images")
-def get_user_images(user_id: str):
-    """获取用户的所有生成图片"""
+def get_user_images(user_id: str, user: User):
+    """获取用户的所有生成图片（只能看自己的）"""
+    if user_id != user.id:
+        return error("没有权限", 403)
     images = GeneratedImage.query.filter_by(user_id=user_id).order_by(GeneratedImage.created_at.desc()).limit(100).all()
     return [img.to_dict() for img in images]
 
 
 @app.post("/api/sessions/{session_id}/truncate")
-def truncate_messages(session_id: str, body: TruncateBody | None = None):
+def truncate_messages(session_id: str, user: User, body: TruncateBody | None = None):
     """截断会话消息：删除指定消息及其之后的所有消息"""
-    session = ChatSession.query.get(session_id)
+    session = _own_session(session_id, user)
     if not session:
         return error("会话不存在", 404)
 
@@ -463,7 +576,7 @@ def _clean_images(raw: list | None) -> list[str]:
 
 
 @app.post("/api/upload-image")
-def upload_image(body: UploadImageBody | None = None):
+def upload_image(user: User, body: UploadImageBody | None = None):
     """上传图片到 S3，返回公开 URL"""
     import base64
 
@@ -487,7 +600,7 @@ def upload_image(body: UploadImageBody | None = None):
 
     result = storage_service.upload_image(
         image_bytes,
-        user_id=body.user_id,
+        user_id=user.id,
         session_id=body.session_id,
         content_type=mime,
     )
@@ -501,8 +614,8 @@ MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024
 
 @app.post("/api/upload-file")
 def upload_file(
+    user: User,
     file: UploadFile | None = File(default=None),
-    user_id: str | None = Form(default=None),
     session_id: str | None = Form(default=None),
     path: str | None = Form(default=None),
 ):
@@ -524,7 +637,7 @@ def upload_file(
     if not storage_service.available:
         return error("存储未配置", 500)
     mime = file.content_type or guess_mime(name)
-    key = f"users/{user_id or 'anonymous'}/sessions/{session_id or 'unsorted'}/uploads/{uuid.uuid4().hex[:10]}/{rel}"
+    key = f"users/{user.id}/sessions/{session_id or 'unsorted'}/uploads/{uuid.uuid4().hex[:10]}/{rel}"
     try:
         storage_service._client.upload_fileobj(
             file.file, storage_service.bucket, key, ExtraArgs={"ContentType": mime},
@@ -564,7 +677,7 @@ def _clean_attachments(raw: list | None) -> list[dict]:
 # ============ ASR APIs ============
 
 @app.post("/api/asr/transcribe")
-def transcribe_audio(audio: UploadFile | None = File(default=None)):
+def transcribe_audio(user: User, audio: UploadFile | None = File(default=None)):
     """上传音频并执行语音转写。"""
     if audio is None:
         return error("缺少 audio 文件", 400)
@@ -594,7 +707,7 @@ def transcribe_audio(audio: UploadFile | None = File(default=None)):
 
 
 @app.post("/api/asr/sessions")
-def create_realtime_asr_session():
+def create_realtime_asr_session(user: User):
     """创建实时 ASR 会话。"""
     try:
         session = asr_session_manager.create()
@@ -682,10 +795,10 @@ def stream_realtime_asr_session(session_id: str, history: str = "1"):
 
 
 @app.post("/api/sessions/{session_id}/messages")
-def add_message(session_id: str, body: AddMessageBody | None = None):
+def add_message(session_id: str, user: User, body: AddMessageBody | None = None):
     """添加消息到会话"""
     print(f"[API] 收到添加消息请求: session_id={session_id}")
-    session = ChatSession.query.get(session_id)
+    session = _own_session(session_id, user)
     if not session:
         print(f"[API] 会话不存在: {session_id}")
         return error("会话不存在", 404)
@@ -728,33 +841,37 @@ def add_message(session_id: str, body: AddMessageBody | None = None):
 
 # ============ Chat APIs ============
 
-def _chat_kwargs(body: ChatBody) -> dict:
+def _chat_kwargs(body: ChatBody, user: lockauth.AuthUser) -> dict:
     return {
         "model_id": body.model_id or body.ai_role or ai_service.get_default_model_id(),
-        "user_id": body.user_id,
+        "user_id": user.id,
+        "auth": user,
         "session_id": body.session_id,
         "thinking": body.thinking,
         "reasoning_effort": body.reasoning_effort,
         "current_message_id": body.current_message_id,
         "files": _clean_attachments(body.files),
         "delivery": body.delivery,
+        "action": body.action if body.session_id else None,
     }
 
 
 @app.post("/api/chat")
-def chat(body: ChatBody | None = None):
+def chat(user: User, body: ChatBody | None = None):
     """POST /api/chat (非流式，保留兼容)"""
     if _empty(body):
         return error("请求体不能为空", 400, code="INVALID_REQUEST")
     if not body.message or not body.message.strip():
         return error("消息内容不能为空", 400, code="INVALID_REQUEST")
+    if body.session_id and not _own_session(body.session_id, user):
+        return error("会话不存在", 404)
 
     result = ""
     for chunk in ai_service.chat_stream(
         body.message,
         body.history or [],
         images=_clean_images(body.images),
-        **_chat_kwargs(body),
+        **_chat_kwargs(body, user),
     ):
         if chunk["type"] == "error":
             return error(chunk["message"], 500)
@@ -789,12 +906,15 @@ async def _run_sse(run, *, resume: bool = False, notice: str | None = None):
 
 
 @app.post("/api/chat/stream")
-def chat_stream(body: ChatBody | None = None):
+def chat_stream(user: User, body: ChatBody | None = None):
     """POST /api/chat/stream (流式 SSE)。有会话的回答在后台跑，关掉页面也会做完。"""
     if _empty(body):
         return error("请求体不能为空", 400)
     if not body.message or not body.message.strip():
         return error("消息内容不能为空", 400)
+    session = _own_session(body.session_id, user)
+    if body.session_id and not session:
+        return error("会话不存在", 404)
 
     def work(run=None):
         return ai_service.chat_stream(
@@ -802,16 +922,15 @@ def chat_stream(body: ChatBody | None = None):
             body.history or [],
             images=_clean_images(body.images),  # S3 公开 URL 列表
             control=run,
-            **_chat_kwargs(body),
+            **_chat_kwargs(body, user),
         )
 
-    session = ChatSession.query.get(body.session_id) if body.session_id else None
-    if not session or not body.user_id:
+    if not session:
         return sse_response(_chat_sse(work()))
 
     try:
         run, evicted = runs.start(
-            session_id=session.id, user_id=str(body.user_id), title=session.title or "", work=work, evict=body.evict,
+            session_id=session.id, user_id=user.id, title=session.title or "", work=work, evict=body.evict,
         )
     except RunLimit as exc:
         return error(exc.message, 429)
@@ -822,10 +941,9 @@ def chat_stream(body: ChatBody | None = None):
 
 
 @app.get("/api/chat/runs")
-def running_chats(user_id: str | None = None):
+def running_chats(user: User):
     """这个用户正在后台回答的会话（跑得最久的在前），以及同时回答的上限"""
-    if not user_id:
-        return error("缺少 user_id", 400)
+    user_id = user.id
     return {
         "limit": RUNS_PER_USER,
         "runs": [
@@ -836,23 +954,25 @@ def running_chats(user_id: str | None = None):
 
 
 @app.get("/api/chat/runs/{session_id}/events")
-def resume_chat(session_id: str):
+def resume_chat(session_id: str, user: User):
     """回到正在回答的会话：先重放已有的事件，再接着推实时的"""
-    run = runs.get(session_id)
+    run = runs.get(session_id) if _own_session(session_id, user) else None
     if not run:
         return error("这段对话现在没有在回答", 404)
     return sse_response(_run_sse(run, resume=True))
 
 
 @app.post("/api/chat/runs/{session_id}/stop")
-def stop_chat(session_id: str, body: StopRunBody | None = None):
+def stop_chat(session_id: str, user: User, body: StopRunBody | None = None):
     """停止正在回答的会话。discard=True 时连已写的部分也不保存（重新生成、编辑前用）"""
+    if not _own_session(session_id, user):
+        return {"stopped": False}
     reason = "discard" if body and body.discard else "user"
     return {"stopped": runs.stop(session_id, reason)}
 
 
 @app.post("/api/chat/suggestions")
-def chat_suggestions(body: SuggestionsBody | None = None):
+def chat_suggestions(user: User, body: SuggestionsBody | None = None):
     """根据最后一轮问答生成 3 条追问建议（走免费的小模型，失败时返回空列表）"""
     body = body or SuggestionsBody()
     if not (body.user_message or "").strip() or not (body.assistant_message or "").strip():

@@ -94,6 +94,8 @@ node_modules/
 # Next.js
 .next/
 out/
+# next dev 每次启动自动生成的 AI 助手说明，删了还会再出现
+lockai/AGENTS.md
 
 # Production build
 build/

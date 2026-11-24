@@ -265,7 +265,7 @@ class CampbellUsage(db.Model):
     day = db.Column(db.String(10), nullable=False, index=True)  # YYYY-MM-DD (Asia/Shanghai)
     chat_calls = db.Column(db.Integer, nullable=False, default=0)
     image_calls = db.Column(db.Integer, nullable=False, default=0)
-    # 计费量单位：以「gpt-6-astra 输入 token」为 1，其余按 models.json 的 billing 权重折算
+    # 计费量单位：以「Campbell 输入 token」为 1，其余按 models.json 的 billing 权重折算
     new_input_units = db.Column(db.Float, nullable=False, default=0.0)
     cached_input_units = db.Column(db.Float, nullable=False, default=0.0)
     output_units = db.Column(db.Float, nullable=False, default=0.0)
@@ -361,3 +361,29 @@ class WatermarkChoice(db.Model):
     ip = db.Column(db.String(64), nullable=True)
     user_agent = db.Column(db.String(300), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)  # UTC
+
+
+class AuthSession(db.Model):
+    """LockAI 的登录会话（services/lockauth.py）。浏览器拿 cookie 里的随机串，这里只存它的 SHA-256。
+
+    LockAuth 的访问令牌、续期令牌、换给别的服务的令牌都加密存储（密钥由 LOCKAI_SESSION_SECRET 派生）。
+    会话在退出、续期被 LockAuth 拒绝（改密码、停用、在 LockAuth 退出这台设备）或满 90 天时删除。
+    """
+    __tablename__ = 'auth_sessions'
+
+    id = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.String(36), nullable=False, index=True)  # LockAuth 的 sub，和以前的 user_id 是同一个数
+    name = db.Column(db.String(100), nullable=True)
+    email = db.Column(db.String(200), nullable=True)
+    picture = db.Column(db.String(500), nullable=True)
+    is_admin = db.Column(db.Boolean, nullable=False, default=False)
+    lockauth_sid = db.Column(db.String(100), nullable=True)  # LockAuth 的设备会话
+    access_token = db.Column(db.Text, nullable=True)
+    refresh_token = db.Column(db.Text, nullable=True)
+    access_expires_at = db.Column(db.DateTime, nullable=True)  # UTC
+    exchanged = db.Column(db.Text, nullable=True)  # 换给别的服务的令牌 {audience: {token, exp}}
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at = db.Column(db.DateTime, nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    ip = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(300), nullable=True)

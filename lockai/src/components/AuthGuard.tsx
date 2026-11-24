@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { isAuthenticated, onAuthStateChange } from '@/lib/auth';
+import { loadAuth, onAuthStateChange } from '@/lib/auth';
 import { LockMark } from '@/components/brand/LockMark';
 
 interface AuthGuardProps {
@@ -19,25 +19,21 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const [isAuthed, setIsAuthed] = useState(false);
 
   useEffect(() => {
-    const checkAuth = () => {
-      const authed = isAuthenticated();
+    let alive = true;
+    const apply = (authed: boolean) => {
       setIsAuthed(authed);
-      if (!authed) {
-        router.push('/');
-      }
-      setIsChecking(false);
+      if (!authed) router.push('/');
     };
-
-    checkAuth();
-    const unsubscribe = onAuthStateChange(() => {
-      const authed = isAuthenticated();
-      setIsAuthed(authed);
-      if (!authed) {
-        router.push('/');
-      }
+    void loadAuth().then((state) => {
+      if (!alive) return;
+      apply(state.isAuthenticated);
+      setIsChecking(false);
     });
-
-    return unsubscribe;
+    const unsubscribe = onAuthStateChange((state) => apply(state.isAuthenticated));
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
   }, [router]);
 
   // Show loading state while checking authentication

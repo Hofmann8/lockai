@@ -7,6 +7,7 @@ import {
   RealtimeAsrSessionResponse,
   TimedStreamEvent,
 } from '@/types';
+import { authFetch } from './auth';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -19,7 +20,7 @@ export async function uploadImage(
   sessionId?: string,
 ): Promise<string | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/upload-image`, {
+    const res = await authFetch(`${API_BASE_URL}/api/upload-image`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -47,7 +48,7 @@ export async function uploadFile(file: File, userId?: string, sessionId?: string
     if (userId) form.append('user_id', userId);
     if (sessionId) form.append('session_id', sessionId);
     if (path) form.append('path', path);
-    const res = await fetch(`${API_BASE_URL}/api/upload-file`, { method: 'POST', body: form });
+    const res = await authFetch(`${API_BASE_URL}/api/upload-file`, { method: 'POST', body: form });
     if (!res.ok) return null;
     const data = await res.json();
     return data.url ? (data as FileArtifact) : null;
@@ -58,7 +59,7 @@ export async function uploadFile(file: File, userId?: string, sessionId?: string
 
 export async function getModels(): Promise<ChatModel[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/models`);
+    const res = await authFetch(`${API_BASE_URL}/api/models`);
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data.models) ? data.models : [];
@@ -81,7 +82,7 @@ export interface CampbellUsage {
 
 export async function getUsage(userId: string): Promise<CampbellUsage | null> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/usage?user_id=${encodeURIComponent(userId)}`);
+    const res = await authFetch(`${API_BASE_URL}/api/usage?user_id=${encodeURIComponent(userId)}`);
     if (!res.ok) return null;
     return (await res.json()) as CampbellUsage;
   } catch {
@@ -92,7 +93,7 @@ export async function getUsage(userId: string): Promise<CampbellUsage | null> {
 /** 记下开关图片水印；记成功才算数（关闭水印要依法留存记录） */
 export async function recordWatermarkChoice(userId: string, enabled: boolean): Promise<boolean> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/settings/watermark`, {
+    const res = await authFetch(`${API_BASE_URL}/api/settings/watermark`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_id: userId, enabled }),
@@ -105,7 +106,7 @@ export async function recordWatermarkChoice(userId: string, enabled: boolean): P
 
 export async function createRealtimeAsrSession(): Promise<RealtimeAsrSessionResponse> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/asr/sessions`, {
+    const response = await authFetch(`${API_BASE_URL}/api/asr/sessions`, {
       method: 'POST',
     });
     if (!response.ok) {
@@ -129,7 +130,7 @@ export async function createRealtimeAsrSession(): Promise<RealtimeAsrSessionResp
 }
 
 export async function pushRealtimeAsrAudio(sessionId: string, audioChunk: ArrayBuffer): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/api/asr/sessions/${sessionId}/audio`, {
+  const response = await authFetch(`${API_BASE_URL}/api/asr/sessions/${sessionId}/audio`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/octet-stream',
@@ -144,7 +145,7 @@ export async function pushRealtimeAsrAudio(sessionId: string, audioChunk: ArrayB
 }
 
 export async function cancelRealtimeAsrSession(sessionId: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/api/asr/sessions/${sessionId}/cancel`, {
+  const response = await authFetch(`${API_BASE_URL}/api/asr/sessions/${sessionId}/cancel`, {
     method: 'POST',
   });
 
@@ -169,7 +170,7 @@ export function parseRealtimeAsrEvent(eventData: MessageEvent<string>): Realtime
 /** 根据最后一轮问答要 3 条追问建议；失败时返回空数组 */
 export async function fetchSuggestions(userMessage: string, assistantMessage: string, signal?: AbortSignal): Promise<string[]> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/chat/suggestions`, {
+    const res = await authFetch(`${API_BASE_URL}/api/chat/suggestions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ user_message: userMessage, assistant_message: assistantMessage }),
@@ -217,7 +218,7 @@ export async function sendChatMessageStream(
   onEvent: StreamCallback,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
+  const response = await authFetch(`${API_BASE_URL}/api/chat/stream`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -242,6 +243,7 @@ export async function sendChatMessageStream(
       current_message_id: request.current_message_id,
       delivery: request.delivery,
       evict: request.evict,
+      action: request.action,
     }),
     signal,
   });
@@ -296,7 +298,7 @@ async function readEventStream(response: Response, onEvent: StreamCallback): Pro
  * 这段对话已经没有在回答时返回 false。
  */
 export async function resumeChatStream(sessionId: string, onEvent: StreamCallback, signal?: AbortSignal): Promise<boolean> {
-  const response = await fetch(`${API_BASE_URL}/api/chat/runs/${sessionId}/events`, { signal });
+  const response = await authFetch(`${API_BASE_URL}/api/chat/runs/${sessionId}/events`, { signal });
   if (response.status === 404) return false;
   if (!response.ok) {
     onEvent({ type: 'error', message: '没能接上正在进行的回答' });
@@ -309,7 +311,7 @@ export async function resumeChatStream(sessionId: string, onEvent: StreamCallbac
 /** 停止正在后台回答的对话；discard 时连已写的部分也不保存（重新生成、编辑前用） */
 export async function stopChatRun(sessionId: string, discard = false): Promise<void> {
   try {
-    await fetch(`${API_BASE_URL}/api/chat/runs/${sessionId}/stop`, {
+    await authFetch(`${API_BASE_URL}/api/chat/runs/${sessionId}/stop`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ discard }),
@@ -330,7 +332,7 @@ export interface RunningChat {
 /** 正在后台回答的对话（跑得最久的在前）和同时回答的上限 */
 export async function getRunningChats(userId: string): Promise<{ limit: number; runs: RunningChat[] }> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/chat/runs?user_id=${encodeURIComponent(userId)}`);
+    const res = await authFetch(`${API_BASE_URL}/api/chat/runs?user_id=${encodeURIComponent(userId)}`);
     if (!res.ok) return { limit: 3, runs: [] };
     return await res.json();
   } catch {
@@ -342,7 +344,7 @@ export async function getRunningChats(userId: string): Promise<{ limit: number; 
  * Send a chat message to the backend (非流式，保留兼容)
  */
 export async function sendChatMessage(request: ChatRequest): Promise<ChatResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/chat`, {
+  const response = await authFetch(`${API_BASE_URL}/api/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -394,7 +396,7 @@ export async function generateSessionTitle(
   assistantMessage: string,
 ): Promise<string | null> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/sessions/${sessionId}/generate-title`, {
+    const response = await authFetch(`${API_BASE_URL}/api/sessions/${sessionId}/generate-title`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

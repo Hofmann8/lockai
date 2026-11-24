@@ -3,11 +3,11 @@
     "id": "campbell",
     "name": "Campbell 3.0",
     "description": "深度推理与复杂任务处理",
-    "model": "gpt-6-astra",
+    "model": "gpt-6.2-astra",
     "api_base": "${CAMPBELL_API_BASE_URL}",
     "api_key": "${CAMPBELL_API_KEY}",
     "fallback": {
-      "model": "gpt-6-astra",
+      "model": "gpt-6.2-astra",
       "api_base": "${API_BASE_URL}",
       "api_key": "${RELAY_API_KEY}"
     },
@@ -97,9 +97,9 @@
   {
     "id": "image_generator",
     "name": "Campbell 3.0 Image",
-    "description": "绘图与修图（gpt-image-2.5-sunburst）",
-    "model": "gpt-image-2.5-sunburst",
-    "edit_model": "gpt-image-2.5-sunburst",
+    "description": "绘图与修图（gpt-image-2.6-sunburst）",
+    "model": "gpt-image-2.6-sunburst",
+    "edit_model": "gpt-image-2.6-sunburst",
     "api_base": "${IMAGE_API_BASE_URL}",
     "image_api_key_env": "IMAGE_API_KEY",
     "fallback": {

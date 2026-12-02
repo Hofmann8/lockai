@@ -13,7 +13,21 @@ export function conversationToMarkdown(title: string, messages: ChatMessage[]): 
       continue;
     }
     lines.push('## LockAI', '');
-    const body = stripToolMarkers(message.content);
+    // 回答进行中的补充把回答切成几段，按送达的位置还原
+    const pieces = message.content.split(/<!--tool:(\d+)-->/);
+    let body = '';
+    pieces.forEach((piece, i) => {
+      if (i % 2 === 0) {
+        body += piece;
+        return;
+      }
+      const trace = message.tool_trace?.[Number(piece)];
+      if (trace?.kind !== 'note') return;
+      if (body.trim()) lines.push(body.trim(), '');
+      lines.push('## 我（补充）', '', trace.text.trim(), '', '## LockAI', '');
+      body = '';
+    });
+    body = stripToolMarkers(body);
     if (body) lines.push(body, '');
     for (const trace of message.tool_trace ?? []) {
       if (trace.kind === 'image_gen' && trace.url) {

@@ -25,7 +25,7 @@ from services.connector_cards import card_action, collect_previews, history_line
 from services.connectors import AUTH_EXPIRED, ConnectorHub
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "lockcloud_tools.json").read_text(encoding="utf-8"))
-SPEC = {"name": "LockCloud", "url": "https://cloud.example/api/mcp", "audience": "lockcloud", "prompt": "可以查阅和整理团队的资料库 LockCloud。",
+SPEC = {"name": "LockCloud", "url": "https://cloud.example/api/mcp", "audience": "lockcloud", "icon": "cloud", "prompt": "可以查阅和整理团队的资料库 LockCloud。",
         "drafts": {"apply": "cloud_apply", "discard": "cloud_discard", "argument": "changeset_id"}}
 
 DRAFT = {"id": "c_1", "title": "整理例训", "status": "pending", "link": "https://cloud.example/drafts?id=c_1",
@@ -201,6 +201,8 @@ def test_read_tool_runs_and_leaves_card(hub, cloud):
     assert events[0]["_append_marker"] and events[0]["title"] == "按画面和人搜索"
     card = trace[0]
     assert card["kind"] == "connector" and card["success"] and card["service"] == "LockCloud"
+    # 图标名来自 connectors.json，卡片和事件里都带着
+    assert card["icon"] == "cloud" and events[0]["icon"] == "cloud"
     assert [p["url"] for p in card["previews"]] == ["https://oss/a.jpg?sig", "https://oss/b.jpg"]
     assert json.loads(text)["results"][0]["name"] == "a.jpg"
 
@@ -336,3 +338,13 @@ def test_card_action_rules():
     with pytest.raises(ValueError):
         card_action({"draft": {**DRAFT, "status": "applied"}}, "confirm", drafts)
     assert collect_previews({"a": [{"preview_url": "ftp://x"}]}) == []
+
+
+def test_connectors_json_entries_are_complete():
+    """仓库里登记的每个外接服务：有地址、令牌接收方、草案的执行和放弃工具"""
+    from services.connectors import load_specs
+    specs = load_specs()
+    assert {s["name"] for s in specs} >= {"LockCloud", "LockPlan"}
+    for spec in specs:
+        assert spec["url"].startswith("https://") and spec["audience"] and spec["icon"]
+        assert {"apply", "discard", "argument"} <= set(spec["drafts"])

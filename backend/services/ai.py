@@ -121,6 +121,10 @@ EMPTY_ANSWER_CUT = "（连接中途断开，这次没有收到回答。可以直
 EMPTY_ANSWER_OTHER = "（这次没能生成回答，可以直接重试。）"
 # 历史里选择不回复的那条：空消息会被跳过，模型下一轮就不知道自己上次没说话
 SILENT_HISTORY_NOTE = "[这条没有回复]"
+# 回答进行中用户直接发来的补充：不打断，在两次调用模型之间作为用户消息交给模型（历史里按同样的样子还原）
+STEER_NOTE = "（这是用户在你回答过程中发来的补充，结合它继续当前的工作。）\n\n{text}"
+# 用户点停止打断的回答：历史里标出来，下一轮模型才知道上次没做完
+INTERRUPTED_HISTORY_NOTE = "[这条回答被用户中途打断，没有写完]"
 TOOL_LIMIT_FALLBACK = "\n\n（这次查了很多资料还没理清，可以换个问法或把问题拆小一点再试。）"
 
 # 统筹模型派给执行助手的一块工作：最多这么多轮（执行助手是免费的 Scooby，不计费）
@@ -140,6 +144,8 @@ FAIL_NOTES = {
 }
 
 TOOL_MARKER_RE = re.compile(r"<!--tool:\d+-->")
+# 同一个标记，带出工具记录的下标
+TOOL_MARKER_INDEX_RE = re.compile(r"<!--tool:(\d+)-->")
 
 # shell 输出：给模型看的保留头尾，给界面看的只留结尾
 SHELL_OUTPUT_FOR_MODEL = 8000
@@ -312,6 +318,7 @@ class AIService:
                     content_parts=content_parts,
                     billable=billable,
                     turn=turn,
+                    steerable=True,
                 ))
             else:
                 completed = yield from self._noting_errors(turn, self._chat_with_complete(
@@ -330,6 +337,7 @@ class AIService:
                     turn=turn,
                     tools=chat_tools,
                 ))
+            yield from self._return_notes(control, assistant_message_id)
             if completed == STOPPED:
                 yield from self._finish_stopped(
                     reason=getattr(control, "stop_reason", None) or "user",
@@ -376,6 +384,7 @@ class AIService:
         except Exception as exc:
             print(f"[Chat] 异常: {type(exc).__name__}: {exc}")
             db.session.rollback()
+            yield from self._return_notes(control, assistant_message_id)
             yield {"type": "error", "message": f"聊天失败: {exc}"}
             try:
                 self._save_partial(
@@ -540,6 +549,53 @@ class AIService:
         control = (turn or {}).get("control")
         return bool(control and control.should_stop())
 
+    @staticmethod
+    def _take_notes(turn: dict[str, Any] | None, *, close: bool = False) -> list[dict[str, Any]]:
+        """取走用户在回答进行中发来的补充（services/runs.py）；没在后台跑的回答没有补充"""
+        take = getattr((turn or {}).get("control"), "take_notes", None)
+        return take(close=close) if take else []
+
+    @staticmethod
+    def _close_notes(control: Any) -> list[dict[str, Any]]:
+        """回答结束：不再收补充，交回没来得及送达的（前端放回待发队列）"""
+        close = getattr(control, "close_notes", None)
+        return close() if close else []
+
+    def _return_notes(self, control: Any, assistant_message_id: str) -> Generator[dict[str, Any], None, None]:
+        left = self._close_notes(control)
+        if left:
+            print(f"[Chat] 回答结束时还有 {len(left)} 条补充没送达，交回前端")
+            yield {"type": "notes_returned", "message_id": assistant_message_id,
+                   "notes": [{"id": n["id"], "text": n["text"]} for n in left]}
+
+    @staticmethod
+    def _deliver_notes(
+        notes: list[dict[str, Any]],
+        *,
+        llm_messages: list[dict[str, Any]],
+        tool_trace: list[dict[str, Any]],
+        content_parts: list[str],
+        assistant_message_id: str,
+    ) -> Generator[dict[str, Any], None, None]:
+        """把补充交给模型：作为一条用户消息接在已有的上下文后面；回答里在送达的位置留一个标记，界面在那里显示这条补充"""
+        if not notes:
+            return
+        for note in notes:
+            tool_trace.append({"kind": "note", "id": note["id"], "text": note["text"], "status": "done", "success": True})
+            content_parts.append(f"<!--tool:{len(tool_trace) - 1}-->")
+            yield {"type": "note_delivered", "message_id": assistant_message_id, "id": note["id"], "text": note["text"]}
+        text = STEER_NOTE.format(text="\n\n".join(note["text"] for note in notes))
+        last = llm_messages[-1] if llm_messages else None
+        if last and last.get("role") == "user":
+            # 有的上游不收连着的两条用户消息（比如上一轮刚给模型看过截图）：并进同一条
+            if isinstance(last.get("content"), list):
+                last["content"] = [*last["content"], {"type": "text", "text": text}]
+            else:
+                last["content"] = f"{last.get('content') or ''}\n\n{text}".strip()
+        else:
+            llm_messages.append({"role": "user", "content": text})
+        print(f"[Chat] 送达用户补充 {len(notes)} 条")
+
     def _finish_stopped(
         self,
         *,
@@ -563,6 +619,7 @@ class AIService:
                 content_parts=content_parts,
                 tool_trace=tool_trace,
                 reasoning_state=reasoning_state,
+                stopped=reason,
             )
         print(f"[Chat] 回答中途停止（{reason}）")
         yield {"type": "message_end", "message_id": assistant_message_id, "stopped": reason}
@@ -576,8 +633,10 @@ class AIService:
         content_parts: list[str],
         tool_trace: list[dict[str, Any]],
         reasoning_state: dict[str, Any],
+        stopped: str | None = None,
     ) -> None:
-        """做到一半的回答（停下 / 出错）：写出来的正文和做过的步骤存下来，末尾附一句说明；什么都还没做就不存"""
+        """做到一半的回答（停下 / 出错）：写出来的正文和做过的步骤存下来，末尾附一句说明；什么都还没做就不存。
+        stopped：停下的原因（runs.py 的 stop_reason），历史里据此告诉模型上次没做完"""
         for item in tool_trace:
             if item.get("status") == "running":
                 item.update({"status": "done", "success": False})
@@ -594,6 +653,7 @@ class AIService:
             reasoning="".join(reasoning_state["parts"]),
             reasoning_seconds=self._reasoning_seconds(reasoning_state),
             reasoning_tokens=reasoning_state.get("tokens") or None,
+            stopped=stopped,
         )
 
     @staticmethod
@@ -681,7 +741,9 @@ class AIService:
         turn: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
         max_rounds: int | None = None,
+        steerable: bool = False,
     ) -> Generator[dict[str, Any], None, None]:
+        """steerable：这一层收用户的补充（只有面向用户的那一层；执行助手的子任务不收，补充等回到这一层再送达）"""
         turn = turn if turn is not None else {"pending_images": []}
         tools = tools if tools is not None else self.tools
         continuations = 0
@@ -694,6 +756,12 @@ class AIService:
         for _round in range(max_rounds):
             if self._stopped(turn):
                 return STOPPED
+            if steerable:
+                # 上一轮的工具结果都接上了，这是插进用户补充的安全间隙
+                yield from self._deliver_notes(
+                    self._take_notes(turn), llm_messages=llm_messages, tool_trace=tool_trace,
+                    content_parts=content_parts, assistant_message_id=assistant_message_id,
+                )
             if used_tools and not wrap_up_sent:
                 budget = self._budget_running_out(turn, rounds_left=max_rounds - _round - 1)
                 if budget:
@@ -839,6 +907,17 @@ class AIService:
                         round_thinking = False
                         llm_messages.append({"role": "system", "content": DIRECT_ANSWER_NUDGE})
                     continue
+                if steerable:
+                    # 写最终回答的时候用户补充了：这段回答照留，带着补充接着做，不用用户再发一遍
+                    late = self._take_notes(turn, close=True)
+                    if late:
+                        if round_content:
+                            llm_messages.append({"role": "assistant", "content": round_content})
+                        yield from self._deliver_notes(
+                            late, llm_messages=llm_messages, tool_trace=tool_trace,
+                            content_parts=content_parts, assistant_message_id=assistant_message_id,
+                        )
+                        continue
                 if not "".join(content_parts).strip() and not tool_trace:
                     note = self._empty_answer_note(finish_reason, round_usage)
                     if not note:
@@ -1482,6 +1561,7 @@ class AIService:
             "kind": "connector",
             "id": f"cn-{uuid.uuid4().hex[:10]}",
             "service": connector.name,
+            "icon": connector.icon,
             "tool": tool.name,
             "title": tool.title,
             "arguments": arguments,
@@ -1494,6 +1574,7 @@ class AIService:
             "message_id": assistant_message_id,
             "id": trace["id"],
             "service": connector.name,
+            "icon": connector.icon,
             "tool": tool.name,
             "title": tool.title,
             "arguments": arguments,
@@ -2526,18 +2607,8 @@ class AIService:
                         parts.append({"type": "image_url", "image_url": {"url": image_url}})
                 messages.append({"role": "user", "content": parts})
             elif role == "assistant":
-                assistant_content = self._strip_tool_markers(str(item.get("content") or ""))
-                tool_summary = self._format_tool_trace_summary(tool_trace)
-                if tool_summary:
-                    assistant_content = (
-                        f"{assistant_content}\n\n[工具执行记录]\n{tool_summary}".strip()
-                        if assistant_content
-                        else f"[工具执行记录]\n{tool_summary}"
-                    )
-                if not assistant_content and item.get("silent"):
-                    assistant_content = SILENT_HISTORY_NOTE
-                if assistant_content:
-                    messages.append({"role": "assistant", "content": assistant_content})
+                for entry in self._assistant_history(item, tool_trace):
+                    self._append_history(messages, entry)
             else:
                 messages.append({"role": role, "content": user_text})
 
@@ -2601,6 +2672,74 @@ class AIService:
             return text
         title = "[用户上传的附件，已放在沙箱里]" if in_sandbox else "[用户上传的附件]"
         return f"{text}\n\n{title}\n" + "\n".join(lines)
+
+    def _assistant_history(self, item: dict[str, Any], tool_trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """
+        历史里的一条回答还原成给模型的消息。
+        回答进行中送达的用户补充把它切成几段：回答 → 补充（用户消息）→ 回答，和当时模型看到的顺序一致；
+        被用户点停止打断的，末尾标一句，模型下一轮才知道上次没做完。
+        """
+        content = str(item.get("content") or "")
+        pieces: list[tuple[str, str, list[dict[str, Any]]]] = []
+        if any(isinstance(t, dict) and t.get("kind") == "note" for t in tool_trace):
+            used: set[int] = set()
+            text: list[str] = []
+            traces: list[dict[str, Any]] = []
+            pos = 0
+            for match in TOOL_MARKER_INDEX_RE.finditer(content):
+                text.append(content[pos:match.start()])
+                pos = match.end()
+                index = int(match.group(1))
+                entry = tool_trace[index] if 0 <= index < len(tool_trace) and isinstance(tool_trace[index], dict) else None
+                if entry is None:
+                    continue
+                used.add(index)
+                if entry.get("kind") == "note":
+                    pieces.append(("assistant", "".join(text), traces))
+                    pieces.append(("user", str(entry.get("text") or ""), []))
+                    text, traces = [], []
+                else:
+                    traces.append(entry)
+            text.append(content[pos:])
+            # 没有标记的步骤（老数据）归到最后一段
+            traces += [t for i, t in enumerate(tool_trace) if i not in used and isinstance(t, dict) and t.get("kind") != "note"]
+            pieces.append(("assistant", "".join(text), traces))
+        else:
+            pieces.append(("assistant", content, tool_trace))
+
+        out: list[dict[str, Any]] = []
+        for role, text, traces in pieces:
+            if role == "user":
+                if text.strip():
+                    out.append({"role": "user", "content": STEER_NOTE.format(text=text)})
+                continue
+            body = self._strip_tool_markers(text)
+            summary = self._format_tool_trace_summary(traces)
+            if summary:
+                body = f"{body}\n\n[工具执行记录]\n{summary}".strip() if body else f"[工具执行记录]\n{summary}"
+            if body:
+                out.append({"role": "assistant", "content": body})
+
+        if item.get("stopped") == "user":
+            if out and out[-1]["role"] == "assistant":
+                out[-1] = {"role": "assistant", "content": f"{out[-1]['content']}\n\n{INTERRUPTED_HISTORY_NOTE}"}
+            else:
+                out.append({"role": "assistant", "content": INTERRUPTED_HISTORY_NOTE})
+        elif not out and item.get("silent"):
+            out.append({"role": "assistant", "content": SILENT_HISTORY_NOTE})
+        return out
+
+    @staticmethod
+    def _append_history(messages: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+        """接在历史后面；和上一条都是纯文字的用户消息时并成一条（有的上游不收连着的两条用户消息）"""
+        last = messages[-1] if messages else None
+        if (
+            last and entry["role"] == "user" and last.get("role") == "user"
+            and isinstance(last.get("content"), str) and isinstance(entry.get("content"), str)
+        ):
+            last["content"] = f"{last['content']}\n\n{entry['content']}"
+            return
+        messages.append(entry)
 
     def _strip_tool_markers(self, content: str) -> str:
         return TOOL_MARKER_RE.sub("", content or "").strip()
@@ -2865,6 +3004,7 @@ class AIService:
         reasoning: str = "",
         reasoning_seconds: int | None = None,
         reasoning_tokens: int | None = None,
+        stopped: str | None = None,
     ) -> None:
         if not session:
             return
@@ -2879,6 +3019,7 @@ class AIService:
             reasoning=reasoning or None,
             reasoning_seconds=reasoning_seconds if (reasoning or reasoning_tokens) else None,
             reasoning_tokens=reasoning_tokens or None,
+            stopped=stopped or None,
         )
         db.session.add(assistant_message)
         session.updated_at = datetime.utcnow()

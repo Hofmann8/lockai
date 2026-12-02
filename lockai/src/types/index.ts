@@ -219,6 +219,13 @@ export interface ConnectorDraftPart {
   files?: string[];
 }
 
+/** 草案里一步改了哪个字段：字段名和前后的值由对方服务给成人能看的样子 */
+export interface ConnectorDraftChange {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+}
+
 export interface ConnectorDraft {
   id: string;
   title: string;
@@ -226,7 +233,7 @@ export interface ConnectorDraft {
   status: string;
   link?: string;
   expires_at?: string;
-  steps: { step: number; title: string; parts: ConnectorDraftPart[] }[];
+  steps: { step: number; title: string; parts: ConnectorDraftPart[]; changes?: ConnectorDraftChange[] }[];
   result?: { step: number; mode?: string; ok?: number; skipped?: number; failed?: string[]; note?: string }[];
   can_undo?: boolean;
 }
@@ -242,6 +249,8 @@ export interface ConnectorToolTrace {
   id: string;
   /** 服务名，如 LockCloud */
   service: string;
+  /** 卡片图标名（connectors.json 的 icon） */
+  icon?: string;
   tool: string;
   /** 工具的标题（annotations.title），如「列出活动」 */
   title: string;
@@ -269,7 +278,16 @@ export interface CardAction {
   choice: 'confirm' | 'cancel';
 }
 
-export type ToolTrace = SearchToolTrace | ImageGenToolTrace | ShellToolTrace | TaskToolTrace | MusicToolTrace | VideoToolTrace | ConnectorToolTrace;
+/** 回答进行中用户直接发的补充：在送达的位置显示（送达时模型正在两步之间） */
+export interface NoteToolTrace {
+  kind: 'note';
+  id: string;
+  text: string;
+  status: 'done';
+  success?: boolean;
+}
+
+export type ToolTrace = SearchToolTrace | ImageGenToolTrace | ShellToolTrace | TaskToolTrace | MusicToolTrace | VideoToolTrace | ConnectorToolTrace | NoteToolTrace;
 
 export interface ChatMessage {
   id: string;
@@ -286,6 +304,8 @@ export interface ChatMessage {
   reasoning_tokens?: number;
   /** 模型自己选择不回复：正文为空，界面只留操作按钮 */
   silent?: boolean;
+  /** 回答被停下的原因（user：用户点了停止），下一轮历史里据此告诉模型上次没做完 */
+  stopped?: string;
   timestamp: Date;
 }
 
@@ -449,6 +469,7 @@ export interface StreamConnectorStartEvent {
   message_id?: string;
   id: string;
   service: string;
+  icon?: string;
   tool: string;
   title: string;
   arguments?: Record<string, unknown>;
@@ -582,6 +603,21 @@ export interface StreamMessageEndEvent {
   silent?: boolean;
 }
 
+/** 补充送达：模型在两步之间收到了，界面在当前位置显示它 */
+export interface StreamNoteDeliveredEvent {
+  type: 'note_delivered';
+  message_id?: string;
+  id: string;
+  text: string;
+}
+
+/** 回答结束时还没送达的补充：放回待发队列，按新消息发 */
+export interface StreamNotesReturnedEvent {
+  type: 'notes_returned';
+  message_id?: string;
+  notes: { id: string; text: string }[];
+}
+
 /** 回到正在后台回答的会话：先重放已有事件（resume … replay_done），再接实时的 */
 export interface StreamResumeEvent {
   type: 'resume';
@@ -636,6 +672,8 @@ export type StreamEvent =
   | StreamConnectorStartEvent
   | StreamConnectorEndEvent
   | StreamCardDecidedEvent
+  | StreamNoteDeliveredEvent
+  | StreamNotesReturnedEvent
   | StreamMessageEndEvent
   | StreamTitleUpdateEvent
   | StreamResumeEvent

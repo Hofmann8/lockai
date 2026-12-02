@@ -53,6 +53,10 @@ class Run:
     last_watched: float = field(default_factory=time.time)
     # user（用户点停止）/ discard（重新生成、编辑前丢弃）/ deleted（会话被删）/ evicted（被新回答挤掉）/ timeout
     stop_reason: str | None = None
+    # 回答进行中用户发来的补充，等回答在两次调用模型之间取走（services/ai.py 的 _deliver_notes）
+    notes: list[dict[str, Any]] = field(default_factory=list)
+    # 回答在收尾，不再收补充；之后发来的按新消息走
+    notes_closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     finished: threading.Event = field(default_factory=threading.Event)
 
@@ -65,6 +69,7 @@ class Run:
     def finish(self) -> None:
         with self.lock:
             self.done = True
+            self.notes_closed = True
             self.finished_at = time.time()
         self.finished.set()
 
@@ -76,6 +81,41 @@ class Run:
     def request_stop(self, reason: str) -> None:
         if self.stop_reason is None:
             self.stop_reason = reason
+
+    # ------------------------------------------------------------------ 补充（回答进行中直接发，不打断）
+
+    def add_note(self, text: str) -> dict[str, Any] | None:
+        """收下一条补充；这一轮已经在收尾或被叫停时返回 None，由调用方按新消息发"""
+        with self.lock:
+            if self.notes_closed or self.done or self.stop_reason is not None:
+                return None
+            note = {"id": uuid.uuid4().hex[:10], "text": text, "at": int(time.time() * 1000)}
+            self.notes.append(note)
+            return note
+
+    def withdraw_note(self, note_id: str) -> bool:
+        """撤回还没送达的补充"""
+        with self.lock:
+            for index, note in enumerate(self.notes):
+                if note["id"] == note_id:
+                    del self.notes[index]
+                    return True
+            return False
+
+    def take_notes(self, *, close: bool = False) -> list[dict[str, Any]]:
+        """取走待送达的补充。close=True 表示回答要结束了：没有补充就此不再收（和 add_note 同一把锁，不会漏）"""
+        with self.lock:
+            taken, self.notes = self.notes, []
+            if close and not taken:
+                self.notes_closed = True
+            return taken
+
+    def close_notes(self) -> list[dict[str, Any]]:
+        """回答结束（停下、出错、到上限）：不再收补充，交回没来得及送达的"""
+        with self.lock:
+            self.notes_closed = True
+            left, self.notes = self.notes, []
+            return left
 
     def read(self, cursor: int) -> tuple[list[dict[str, Any]], bool]:
         """cursor 之后的新事件，以及读完这些之后是不是已经结束了"""

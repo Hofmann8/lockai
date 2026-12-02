@@ -285,6 +285,37 @@ def test_session_lifecycle(client):
     assert client.get(f"/api/sessions/{sid}").status == 404
 
 
+def test_notes_go_to_the_running_answer_until_it_wraps_up(client, app_module):
+    """回答进行中直接发的补充：交给正在跑的那一轮；撤回没送达的；收尾后 409，前端改成按新消息发"""
+    import threading
+    import time
+
+    sid = client.post("/api/sessions", json_body={}).json()["id"]
+    assert client.post(f"/api/chat/runs/{sid}/notes", json_body={"text": "还有个乙烯"}).status == 409
+
+    gate = threading.Event()
+
+    def work(run):
+        yield {"type": "message_start", "message_id": "m"}
+        gate.wait(3)
+
+    run, _ = app_module.runs.start(session_id=sid, user_id="u", title="t", work=work)
+    added = client.post(f"/api/chat/runs/{sid}/notes", json_body={"text": " 还有个乙烯 "})
+    assert added.status == 200
+    note_id = added.json()["id"]
+    assert [n["text"] for n in run.notes] == ["还有个乙烯"]
+    assert client.post(f"/api/chat/runs/{sid}/notes", json_body={"text": "  "}).status == 400
+    assert client.delete(f"/api/chat/runs/{sid}/notes/{note_id}").json() == {"withdrawn": True}
+    assert client.delete(f"/api/chat/runs/{sid}/notes/{note_id}").json() == {"withdrawn": False}
+
+    gate.set()
+    deadline = time.time() + 3
+    while not run.done and time.time() < deadline:
+        time.sleep(0.01)
+    closed = client.post(f"/api/chat/runs/{sid}/notes", json_body={"text": "晚了"})
+    assert closed.status == 409 and closed.json()["code"] == "RUN_CLOSED"
+
+
 def test_session_404s(client):
     missing = f"missing-{uuid.uuid4().hex}"
     for method, path in (

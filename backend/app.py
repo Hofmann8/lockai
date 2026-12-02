@@ -35,6 +35,7 @@ from schemas import (
     ChatBody,
     CreateSessionBody,
     GenerateTitleBody,
+    NoteBody,
     StopRunBody,
     WatermarkBody,
     TruncateBody,
@@ -82,6 +83,7 @@ def init_database() -> None:
             ('reasoning_seconds', 'ALTER TABLE chat_messages ADD COLUMN reasoning_seconds INTEGER'),
             ('reasoning_tokens', 'ALTER TABLE chat_messages ADD COLUMN reasoning_tokens INTEGER'),
             ('files', 'ALTER TABLE chat_messages ADD COLUMN files TEXT'),
+            ('stopped', 'ALTER TABLE chat_messages ADD COLUMN stopped TEXT'),
         ):
             if column not in message_columns:
                 db.session.execute(text(ddl))
@@ -522,6 +524,7 @@ def branch_session(session_id: str, user: User, body: TruncateBody | None = None
             reasoning=item.reasoning,
             reasoning_seconds=item.reasoning_seconds,
             reasoning_tokens=item.reasoning_tokens,
+            stopped=item.stopped,
             created_at=item.created_at,
         ))
     db.session.commit()
@@ -969,6 +972,32 @@ def stop_chat(session_id: str, user: User, body: StopRunBody | None = None):
         return {"stopped": False}
     reason = "discard" if body and body.discard else "user"
     return {"stopped": runs.stop(session_id, reason)}
+
+
+NOTE_MAX_CHARS = 8000
+
+
+@app.post("/api/chat/runs/{session_id}/notes")
+def add_note(session_id: str, user: User, body: NoteBody | None = None):
+    """回答进行中直接发的补充：不打断，等回答在两次调用模型之间送达（services/ai.py 的 _deliver_notes）。
+    这一轮已经在收尾时回 409，前端改成按新消息发"""
+    text = (body.text if body else "").strip()
+    if not text:
+        return error("补充内容不能为空", 400)
+    if len(text) > NOTE_MAX_CHARS:
+        return error(f"补充太长了，超过 {NOTE_MAX_CHARS} 字就当新消息发", 413)
+    run = runs.get(session_id) if _own_session(session_id, user) else None
+    note = run.add_note(text) if run and run.active else None
+    if not note:
+        return error("这段对话的回答已经在收尾了", 409, code="RUN_CLOSED")
+    return {"id": note["id"]}
+
+
+@app.delete("/api/chat/runs/{session_id}/notes/{note_id}")
+def withdraw_note(session_id: str, note_id: str, user: User):
+    """撤回还没送达的补充；已经送达的撤不回"""
+    run = runs.get(session_id) if _own_session(session_id, user) else None
+    return {"withdrawn": bool(run and run.withdraw_note(note_id))}
 
 
 @app.post("/api/chat/suggestions")

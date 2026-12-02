@@ -358,7 +358,20 @@ function blockKey(block: Block): string {
 
 /* ------------------------------------------------------------------ */
 
+/** 回答进行中用户直接发的补充，显示在它送达模型的位置 */
+function NoteBubble({ text }: { text: string }) {
+  return (
+    <div className="my-3 flex flex-col items-end">
+      <span className="mb-1 mr-1 text-[11px] text-fg-faint">补充</span>
+      <div className="max-w-[85%] rounded-[20px] rounded-br-lg bg-surface-2 px-3.5 py-2 text-[14px] leading-[1.7] text-fg sm:max-w-[75%]">
+        <p className="whitespace-pre-wrap break-words">{text}</p>
+      </div>
+    </div>
+  );
+}
+
 function settlingLabel(trace: ToolTrace): string {
+  if (trace.kind === 'note') return '收到补充，接着做';
   if (trace.kind === 'task') return trace.success === false ? '这块工作没做完，正在想办法' : '正在看执行报告，想下一步';
   if (trace.kind === 'search') return trace.success === false ? '搜索没成功，先按已知的回答' : '正在读搜索结果';
   if (trace.kind === 'shell') return trace.success === false ? '这一步出错了，正在排查' : '正在看结果，想下一步';
@@ -515,6 +528,13 @@ function AssistantMessageImpl({
     }
     const item = trace[block.traceIdx];
     if (!item || item.kind === 'shell' || item.kind === 'task') return null;
+    if (item.kind === 'note') {
+      return (
+        <div key={`tool-${block.traceIdx}`} data-part="tool">
+          <NoteBubble text={item.text} />
+        </div>
+      );
+    }
     return (
       <div key={`tool-${block.traceIdx}`} data-part="tool">
         {item.kind === 'search' ? (

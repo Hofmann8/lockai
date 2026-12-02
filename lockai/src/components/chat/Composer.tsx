@@ -36,7 +36,7 @@ import { ACCEPTED_IMAGE_TYPES, compressImage } from '@/lib/image';
 import { EMPTY_DRAFT, isDraftEmpty, LONG_PASTE_THRESHOLD, type ComposerDraft, type DraftFile } from '@/lib/chat/compose';
 import { uploadFile } from '@/lib/api';
 import { getAuthState } from '@/lib/auth';
-import type { QueuedMessage } from '@/lib/chat/useChatController';
+import type { PendingNote, QueuedMessage } from '@/lib/chat/useChatController';
 import { useVoiceInput } from '@/lib/hooks/useVoiceInput';
 import { MenuItem, MenuLabel, Popover } from '@/components/ui/Popover';
 import { Tooltip } from '@/components/ui/Tooltip';
@@ -79,6 +79,9 @@ interface ComposerProps {
   supportsReasoningEffort: boolean;
   effectiveThinking: boolean;
   queue: QueuedMessage[];
+  /** 回答进行中直接发的补充，还没送达的 */
+  notes: PendingNote[];
+  onWithdrawNote: (id: string) => void;
   onSend: (draft: ComposerDraft) => void;
   onQueue: (draft: ComposerDraft) => void;
   onSteer: (draft: ComposerDraft) => void;
@@ -115,6 +118,8 @@ export function Composer({
   onStop,
   onRemoveQueued,
   onSendQueuedNow,
+  notes,
+  onWithdrawNote,
   onEditLast,
   onOpenBtw,
 }: ComposerProps) {
@@ -293,15 +298,30 @@ export function Composer({
   const hint = busy
     ? empty
       ? `回答中 · Esc 停止`
-      : `Enter 排队 · ${modKey()} Enter 打断并发送`
+      : `Enter 排队 · ${modKey()} Enter 补充`
     : voice.recording
       ? '正在听…说完点右边停止'
       : 'Enter 发送 · Shift Enter 换行';
 
   return (
     <div className="relative">
-      {queue.length > 0 && (
+      {(queue.length > 0 || notes.length > 0) && (
         <div className="mx-3 mb-[-1px] space-y-1 rounded-t-2xl border border-b-0 border-line bg-surface/80 px-3 pb-2 pt-2.5 backdrop-blur-sm animate-rise">
+          {notes.map((note) => (
+            <div key={note.id} className="flex items-center gap-2 text-[13px]">
+              <span className="shrink-0 text-[11px] text-accent">补充</span>
+              <span className="min-w-0 flex-1 truncate text-fg-soft">{note.text}</span>
+              <span className="shrink-0 text-[11px] text-fg-faint">下一步送达</span>
+              <button
+                type="button"
+                aria-label="撤回"
+                onClick={() => onWithdrawNote(note.id)}
+                className="shrink-0 rounded-lg p-1 text-fg-faint transition-colors hover:bg-surface-2 hover:text-fg"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
           {queue.map((item, i) => (
             <div key={item.id} className="flex items-center gap-2 text-[13px]">
               <span className="shrink-0 text-[11px] text-fg-faint">{i === 0 ? '下一条' : `第 ${i + 1} 条`}</span>
@@ -633,7 +653,7 @@ export function Composer({
                 </button>
               </Tooltip>
             ) : !empty ? (
-              <Tooltip label={busy ? `排队发送 · ${modKey()} Enter 打断` : '发送'}>
+              <Tooltip label={busy ? `排队发送 · ${modKey()} Enter 补充` : '发送'}>
                 <button
                   type="button"
                   onClick={() => submit()}

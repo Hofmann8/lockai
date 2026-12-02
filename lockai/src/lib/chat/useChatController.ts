@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CardAction, ChatMessage, ChatModel, ChatSession, ConnectorToolTrace, FileArtifact, MusicToolTrace, RunPhase, ShellToolTrace, ThinkingLevel, TimedStreamEvent, ToolTrace, VideoToolTrace } from '@/types';
 import {
-  fetchSuggestions, getModels, getRunningChats, resumeChatStream, sendChatMessageStream, stopChatRun, uploadImage,
-  type RunningChat,
+  fetchSuggestions, getModels, getRunningChats, resumeChatStream, sendChatMessageStream, sendRunNote, stopChatRun, uploadImage,
+  withdrawRunNote, type RunningChat,
 } from '@/lib/api';
 import { addMessage, branchSession, createSession, getSession, truncateMessages, updateSession } from '@/lib/chat-history';
 import { getAuthState } from '@/lib/auth';
@@ -43,6 +43,26 @@ type PendingToolFinalization = (trace: ToolTrace[] | undefined) => ToolTrace[] |
 export interface QueuedMessage {
   id: string;
   draft: ComposerDraft;
+}
+
+/** 回答进行中直接发的补充，已交给后端、还没送达模型（送达后显示在回答里） */
+export interface PendingNote {
+  id: string;
+  sessionId: string;
+  text: string;
+  draft: ComposerDraft;
+}
+
+/** 几份草稿并成一份（撤回的补充放回输入框时用） */
+function mergeDrafts(drafts: ComposerDraft[]): ComposerDraft | null {
+  if (!drafts.length) return null;
+  return {
+    text: drafts.map((d) => d.text.trim()).filter(Boolean).join('\n\n'),
+    images: drafts.flatMap((d) => d.images),
+    quotes: drafts.flatMap((d) => d.quotes),
+    pastes: drafts.flatMap((d) => d.pastes),
+    files: drafts.flatMap((d) => d.files),
+  };
 }
 
 export interface SendOptions {
@@ -169,6 +189,14 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(initialSettings.thinkingLevel);
   const [liveThinking, setLiveThinking] = useState<LiveThinking | null>(null);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  const [pendingNotes, setPendingNotes] = useState<PendingNote[]>([]);
+  const pendingNotesRef = useRef<PendingNote[]>([]);
+  /** 已经送达的补充：发补充的请求还没回来、送达事件先到了，就不再记成待送达 */
+  const deliveredNotesRef = useRef<Set<string>>(new Set());
+  const updatePendingNotes = useCallback((fn: (list: PendingNote[]) => PendingNote[]) => {
+    pendingNotesRef.current = fn(pendingNotesRef.current);
+    setPendingNotes(pendingNotesRef.current);
+  }, []);
   const [suggestions, setSuggestions] = useState<{ messageId: string; items: string[] } | null>(null);
   const [snapKey, setSnapKey] = useState(0);
   const [sentTick, setSentTick] = useState(0);
@@ -831,6 +859,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
             let nextTrace: ToolTrace[] | undefined = startConnectorTrace(msg.tool_trace, {
               id: event.id,
               service: event.service,
+              icon: event.icon,
               tool: event.tool,
               title: event.title,
               arguments: event.arguments,
@@ -895,10 +924,48 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
       case 'title_update':
         void loadSessions();
         break;
+      case 'note_delivered': {
+        // 补充送达：模型在两步之间收到了，显示在回答里的这个位置
+        pauseReasoning(at);
+        deliveredNotesRef.current.add(event.id);
+        updatePendingNotes((list) => list.filter((n) => n.id !== event.id));
+        scheduleToolAction(() => {
+          const base = commitBufferedAssistantContent();
+          updateStreamTargetMessage((msg) => {
+            const nextTrace: ToolTrace[] = [
+              ...(msg.tool_trace ?? []),
+              { kind: 'note', id: event.id, text: event.text, status: 'done', success: true },
+            ];
+            const nextContent = appendToolMarker(base, nextTrace.length - 1);
+            streamCommittedContentRef.current = nextContent;
+            return { ...msg, content: nextContent, tool_trace: nextTrace };
+          });
+        });
+        break;
+      }
+      case 'notes_returned': {
+        // 回答意外结束（超时、被挤掉、出错）时没来得及送达的：排进队列，结束后按新消息发。
+        // 只认本页发出、还在等的那几条，重放旧事件时不会重复排
+        const mine = pendingNotesRef.current.filter((n) => event.notes.some((r) => r.id === n.id));
+        if (mine.length) {
+          updatePendingNotes((list) => list.filter((n) => !mine.includes(n)));
+          setQueue((q) => [...q, ...mine.map((n) => ({ id: crypto.randomUUID(), draft: n.draft }))]);
+        }
+        break;
+      }
       case 'message_end':
         pauseReasoning(at);
         // 中途停下（被新回答挤掉、超时）：还亮着的步骤一并收尾
         if (event.stopped) queueToolFinalization((trace) => finalizeInterruptedToolTrace(trace));
+        if (event.stopped) updateStreamTargetMessage((msg) => ({ ...msg, stopped: event.stopped }));
+        {
+          // 送达事件都在结束之前到；这时还挂着的补充（比如在别处停掉了这一轮）排进队列按新消息发，不悄悄丢掉
+          const leftover = pendingNotesRef.current.filter((n) => n.sessionId === sessionIdRef.current);
+          if (leftover.length) {
+            updatePendingNotes((list) => list.filter((n) => !leftover.includes(n)));
+            setQueue((q) => [...q, ...leftover.map((n) => ({ id: crypto.randomUUID(), draft: n.draft }))]);
+          }
+        }
         if (event.silent) updateStreamTargetMessage((msg) => ({ ...msg, silent: true }));
         replayingRef.current = false;
         streamEndedRef.current = true;
@@ -911,7 +978,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
   }, [
     commitBufferedAssistantContent, eventTime, failStream, loadSessions, pauseReasoning, processPendingStreamTransitions,
     pushReasoning, pushStreamBuffer, queueToolFinalization, revealPendingImages, scheduleToolAction, setMessagesNow,
-    updateStreamTargetMessage, updateThinking,
+    updatePendingNotes, updateStreamTargetMessage, updateThinking,
   ]);
 
   /** 给一轮新回答 / 接上的回答铺好占位 */
@@ -1203,8 +1270,14 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
   }, [currentSessionId]);
 
   /** 停止生成：已经写出来的部分由服务端保存（它手里的比界面上的全） */
-  const stop = useCallback(async () => {
-    if (!loadingRef.current) return;
+  const stop = useCallback(async (): Promise<ComposerDraft | null> => {
+    if (!loadingRef.current) return null;
+    // 还没送达的补充先撤回（撤得回才说明确实没送达），停下后放回输入框，由用户决定还发不发
+    const stoppingSession = sessionIdRef.current;
+    const waiting = pendingNotesRef.current.filter((n) => n.sessionId === stoppingSession);
+    const withdrawn = await Promise.all(waiting.map((n) => withdrawRunNote(n.sessionId, n.id)));
+    if (waiting.length) updatePendingNotes((list) => list.filter((n) => !waiting.includes(n)));
+    const back = mergeDrafts(waiting.filter((_, i) => withdrawn[i]).map((n) => n.draft));
     abortRef.current?.abort();
     abortRef.current = null;
     replayingRef.current = false;
@@ -1226,6 +1299,7 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
           ...(serverId && draft.id === streamTargetMessageIdRef.current ? { id: serverId, clientKey: draft.clientKey ?? draft.id } : {}),
           content: draft.id === streamTargetMessageIdRef.current ? committed : draft.content,
           tool_trace: finalizeInterruptedToolTrace(draft.tool_trace),
+          stopped: 'user',
         }
       : null;
     if (finalized) setMessagesNow([...current.slice(0, -1), finalized]);
@@ -1237,7 +1311,11 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
       await stopChatRun(sessionId);
       void loadSessions();
     }
-  }, [applyPendingToolFinalizations, clearPendingToolQueues, commitBufferedAssistantContent, flushPendingToolActions, loadSessions, reasoningSnapshot, setLoadingNow, setMessagesNow]);
+    return back;
+  }, [
+    applyPendingToolFinalizations, clearPendingToolQueues, commitBufferedAssistantContent, flushPendingToolActions, loadSessions,
+    reasoningSnapshot, setLoadingNow, setMessagesNow, updatePendingNotes,
+  ]);
 
   /** 丢掉当前还在生成的回答（重试 / 编辑前用），服务端也不保存 */
   const discardStreaming = useCallback(async () => {
@@ -1340,17 +1418,50 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
     );
   }, [redoFrom]);
 
-  /** 回答进行中插话：停掉当前回答（保留已写部分），马上按新指令继续 */
-  const steer = useCallback(async (draft: ComposerDraft) => {
-    await stop();
-    await send(draft);
-  }, [send, stop]);
-
   /* ---------------- 排队 ---------------- */
 
   const enqueue = useCallback((draft: ComposerDraft) => {
     setQueue((q) => [...q, { id: crypto.randomUUID(), draft }]);
   }, []);
+
+  /**
+   * 回答进行中直接发：不打断，交给正在跑的这一轮，等它在两步之间送达模型（和主流 agent 的 steer 一样）。
+   * 带附件的、这一轮已经在收尾的，排队等这一轮结束后按新消息发
+   */
+  const steer = useCallback(async (draft: ComposerDraft) => {
+    const sessionId = sessionIdRef.current;
+    if (!loadingRef.current || !sessionId) {
+      await send(draft);
+      return;
+    }
+    const text = composeMessage(draft).trim();
+    if (!text || draft.images.length > 0 || draftAttachments(draft).length > 0) {
+      enqueue(draft);
+      toast('带附件的消息会在这次回答结束后发出');
+      return;
+    }
+    const result = await sendRunNote(sessionId, text);
+    if (typeof result === 'object') {
+      if (!deliveredNotesRef.current.has(result.id)) {
+        updatePendingNotes((list) => [...list, { id: result.id, sessionId, text, draft }]);
+      }
+      return;
+    }
+    enqueue(draft);
+  }, [enqueue, send, updatePendingNotes]);
+
+  /** 撤回还没送达的补充，返回它的草稿（放回输入框）；已经送达的撤不回，返回 null */
+  const withdrawNote = useCallback(async (id: string): Promise<ComposerDraft | null> => {
+    const note = pendingNotesRef.current.find((n) => n.id === id);
+    if (!note || !(await withdrawRunNote(note.sessionId, id))) return null;
+    updatePendingNotes((list) => list.filter((n) => n.id !== id));
+    return note.draft;
+  }, [updatePendingNotes]);
+
+  const sessionNotes = useMemo(
+    () => pendingNotes.filter((n) => n.sessionId === currentSessionId),
+    [currentSessionId, pendingNotes],
+  );
 
   const removeQueued = useCallback((id: string) => {
     setQueue((q) => q.filter((item) => item.id !== id));
@@ -1413,6 +1524,9 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
     queue,
     enqueue,
     removeQueued,
+    /** 当前对话里还没送达的补充 */
+    pendingNotes: sessionNotes,
+    withdrawNote,
     sendQueuedNow,
     suggestions,
     send,

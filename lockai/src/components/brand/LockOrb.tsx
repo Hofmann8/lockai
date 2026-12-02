@@ -329,7 +329,12 @@ export function LockOrb({ size, className, trigger, followWindow = false }: Lock
       observer.disconnect();
       window.removeEventListener('pointermove', onMove);
       document.removeEventListener('visibilitychange', onVisibility);
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      // 只释放这次建的资源，不 loseContext：同一个 canvas 会再次初始化（尺寸变化、开发模式的二次挂载），
+      // 丢掉的上下文拿回来编译不了着色器；canvas 移除后上下文由浏览器回收
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
     };
   }, [size, followWindow]);
 

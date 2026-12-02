@@ -246,7 +246,10 @@ export function ChatView() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isLoading && !e.defaultPrevented) {
         e.preventDefault();
-        void stop();
+        // 没送达的补充撤回来放回输入框
+        void stop().then((draft) => {
+          if (draft) composerRef.current?.restore(draft);
+        });
         return;
       }
       // 没在生成时，Esc 收起侧边面板（焦点在输入框、菜单等地方时它们自己先处理）
@@ -523,6 +526,12 @@ export function ChatView() {
             supportsReasoningEffort={chat.supportsReasoningEffort}
             effectiveThinking={chat.effectiveThinking}
             queue={queue}
+            notes={chat.pendingNotes}
+            onWithdrawNote={(id) => {
+              void chat.withdrawNote(id).then((draft) => {
+                if (draft) composerRef.current?.restore(draft);
+              });
+            }}
             onSend={(draft) => {
               void send(draft).then((result) => {
                 if (result === 'cancelled') composerRef.current?.restore(draft);
@@ -530,7 +539,12 @@ export function ChatView() {
             }}
             onQueue={chat.enqueue}
             onSteer={(draft) => void chat.steer(draft)}
-            onStop={() => void chat.stop()}
+            onStop={() => {
+              // 没送达的补充撤回来放回输入框
+              void chat.stop().then((draft) => {
+                if (draft) composerRef.current?.restore(draft);
+              });
+            }}
             onRemoveQueued={chat.removeQueued}
             onSendQueuedNow={(id) => void chat.sendQueuedNow(id)}
             onEditLast={editLast}

@@ -4,7 +4,17 @@
     "url": "https://cloud.funk-and.love/api/mcp",
     "url_env": "LOCKCLOUD_MCP_URL",
     "audience": "lockcloud",
+    "icon": "cloud",
     "prompt": "可以查阅和整理团队的资料库 LockCloud。",
     "drafts": {"apply": "cloud_apply", "discard": "cloud_discard", "argument": "changeset_id"}
+  },
+  {
+    "name": "LockPlan",
+    "url": "https://plan.funk-and.love/api/mcp",
+    "url_env": "LOCKPLAN_MCP_URL",
+    "audience": "lockplan",
+    "icon": "calendar",
+    "prompt": "可以查看和安排团队的排练和活动日程 LockPlan。",
+    "drafts": {"apply": "plan_apply", "discard": "plan_discard", "argument": "changeset_id"}
   }
 ]

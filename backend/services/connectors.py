@@ -72,6 +72,8 @@ class Connector:
     url: str
     audience: str = ""
     prompt: str = ""
+    # 卡片上的图标名（前端认的几种，见 ToolCards.tsx 的 CONNECTOR_ICONS；不认识的显示通用图标）
+    icon: str = ""
     drafts: dict[str, str] = field(default_factory=dict)
     transport: httpx.BaseTransport | None = None
 
@@ -206,7 +208,7 @@ class ConnectorHub:
                 continue
             self.connectors.append(Connector(
                 name=str(spec["name"]), url=url, audience=str(spec.get("audience") or ""),
-                prompt=str(spec.get("prompt") or ""),
+                prompt=str(spec.get("prompt") or ""), icon=str(spec.get("icon") or ""),
                 drafts=dict(spec.get("drafts") or {}), transport=transport,
             ))
 

@@ -137,6 +137,8 @@ class ChatMessage(db.Model):
     reasoning = db.Column(db.Text, nullable=True)  # 模型的思考过程（上游返回时才有）
     reasoning_seconds = db.Column(db.Integer, nullable=True)
     reasoning_tokens = db.Column(db.Integer, nullable=True)
+    # 回答被停下的原因（user：用户点了停止；evicted / timeout 见 services/runs.py）；正常结束的为空
+    stopped = db.Column(db.String(20), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     
     def to_dict(self):
@@ -176,6 +178,8 @@ class ChatMessage(db.Model):
             result['reasoning_seconds'] = self.reasoning_seconds
         if self.reasoning_tokens is not None:
             result['reasoning_tokens'] = self.reasoning_tokens
+        if self.stopped:
+            result['stopped'] = self.stopped
         return result
 
 

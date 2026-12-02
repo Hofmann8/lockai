@@ -60,7 +60,8 @@ Funk&Love 舞队 AI 平台。多角色对话、联网搜索、AI 绘图 / 修图
 - 流式逐词淡入；思考过程实时展开、结束后折叠成"思考了 N 秒"；联网搜索显示来源
 - 回答：复制（保留格式 / Markdown）、重新回答（可换模型）、从这里分支出新对话、追问建议
 - 问题：编辑后重发（输入框为空时按 ↑ 编辑上一条）
-- 回答中继续输入：Enter 排队，⌘/Ctrl+Enter 打断并按新方向重来
+- 回答中继续输入：Enter 排队（这一轮结束后按新消息发）；⌘/Ctrl+Enter 补充，不打断，交给正在跑的这一轮，在两次调用模型之间作为用户消息送达（`POST /api/chat/runs/{会话}/notes`，`services/ai.py` 的 `_deliver_notes`），回答里在送达的位置显示。模型正在写最终回答时到的补充，写完后同一轮接着处理；执行助手跑子任务时等回到 Campbell 那一层再送达。带附件的补充按新消息排队
+- 停止是硬打断：还没送达的补充撤回、放回输入框；被停下的回答在历史里标「[这条回答被用户中途打断，没有写完]」（`chat_messages.stopped`），下一轮模型知道上次没做完
 - 划词：引用到输入框 / 顺便问（侧边小窗，不写进当前对话）/ 复制
 - 输入框：粘贴或拖入图片、超长粘贴自动收成附件、语音输入、模型与思考强度切换
 - 表格一键复制 Markdown / 下载 CSV，代码块复制 / 换行，整段对话导出 Markdown
@@ -172,6 +173,21 @@ CleverSee 出错或没配 Key 时直接告诉模型这次没搜到，由模型�
 - 回退要换模型名时写在 `fallback.model` 里（现在两边都是 `gpt-6.2-astra`），计费权重沿用主配置
 
 只测回退：`CAMPBELL_API_KEY= IMAGE_API_KEY= python -u scripts/relay_smoke.py --out <目录>`。
+
+### 外接服务
+
+兄弟业务（现在是 LockCloud、LockPlan）以 MCP 工具的形式接进对话，登记在 `backend/connectors.json`，加服务不用改代码：
+
+| 字段 | 说明 |
+| ---- | ---- |
+| `name` | 服务名，卡片上显示 |
+| `url` / `url_env` | MCP 地址；本机联调时用环境变量（如 `LOCKPLAN_MCP_URL`）改到测试环境 |
+| `audience` | 代用户调用时找 LockAuth 换令牌的接收方（RFC 8693），不转发用户自己的令牌 |
+| `icon` | 卡片图标：`cloud`、`calendar`，其他或不填显示通用图标（`ToolCards.tsx` 的 `CONNECTOR_ICONS`） |
+| `prompt` | 进系统提示词的一句介绍。只说这是什么，用法让对方服务在 MCP 的 `instructions` 里自己写 |
+| `drafts` | 草案的执行、放弃工具名和参数名，用户在草案卡片上点「确认」「放弃」时调用 |
+
+标了 `destructiveHint` 的工具，模型调用时不执行，先出确认卡片，用户点了才执行。草案每一步的 `changes`（字段、原值、新值）会列在卡片上，对方服务要把它们给成人能看的样子。
 
 ## 身份保护
 

@@ -52,6 +52,11 @@ class StopRunBody(Body):
     discard: bool = False
 
 
+class NoteBody(Body):
+    """回答进行中直接发的补充（只有文字；带附件的按新消息排队发）"""
+    text: str = ""
+
+
 class AddMessageBody(Body):
     id: str | None = None
     role: str | None = None

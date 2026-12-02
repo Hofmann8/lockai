@@ -234,6 +234,7 @@ export async function sendChatMessageStream(
         files: msg.files,
         tool_trace: msg.tool_trace,
         silent: msg.silent,
+        stopped: msg.stopped,
       })),
       model_id: request.model_id,
       user_id: request.user_id,
@@ -322,6 +323,37 @@ export async function stopChatRun(sessionId: string, discard = false): Promise<v
   }
 }
 
+/**
+ * 回答进行中直接发补充：不打断，等回答在两步之间送达。
+ * 返回补充的 id；这一轮已经在收尾（closed）或网络不通（failed）时由调用方改成按新消息发
+ */
+export async function sendRunNote(sessionId: string, text: string): Promise<{ id: string } | 'closed' | 'failed'> {
+  try {
+    const res = await authFetch(`${API_BASE_URL}/api/chat/runs/${sessionId}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (res.status === 409) return 'closed';
+    if (!res.ok) return 'failed';
+    const data = (await res.json()) as { id?: string };
+    return data.id ? { id: data.id } : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
+/** 撤回还没送达的补充；已经送达的撤不回（返回 false） */
+export async function withdrawRunNote(sessionId: string, noteId: string): Promise<boolean> {
+  try {
+    const res = await authFetch(`${API_BASE_URL}/api/chat/runs/${sessionId}/notes/${noteId}`, { method: 'DELETE' });
+    if (!res.ok) return false;
+    return Boolean(((await res.json()) as { withdrawn?: boolean }).withdrawn);
+  } catch {
+    return false;
+  }
+}
+
 export interface RunningChat {
   session_id: string;
   title: string;
@@ -358,6 +390,7 @@ export async function sendChatMessage(request: ChatRequest): Promise<ChatRespons
         images: msg.images,
         tool_trace: msg.tool_trace,
         silent: msg.silent,
+        stopped: msg.stopped,
       })),
       model_id: request.model_id,
       user_id: request.user_id,

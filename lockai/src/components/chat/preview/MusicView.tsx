@@ -512,7 +512,7 @@ export default function MusicView({ file }: { file: FileArtifact }) {
             {(chips.length > 0 || meta.instrumental) && (
               <div className="mt-2 flex h-5 justify-center gap-1.5 overflow-hidden">
                 {meta.instrumental && <Chip>纯音乐</Chip>}
-                {chips.map((chip) => <Chip key={chip}>{chip}</Chip>)}
+                {chips.map((chip, i) => <Chip key={`${i}-${chip}`}>{chip}</Chip>)}
               </div>
             )}
           </div>

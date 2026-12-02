@@ -4,8 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from 'react-dom';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
-import { ArrowUpRight, ChevronDown, Clapperboard, Cloud, Download, Globe, ImageIcon, Loader2, Maximize2, Music, X } from 'lucide-react';
-import type { CardAction, ConnectorPreview, ConnectorToolTrace, ImageGenToolTrace, MusicAction, MusicToolTrace, SearchSource, SearchToolTrace, VideoToolTrace } from '@/types';
+import { ArrowUpRight, CalendarDays, ChevronDown, Clapperboard, Cloud, Download, Globe, ImageIcon, Loader2, Maximize2, Music, Plug, X, type LucideIcon } from 'lucide-react';
+import type { CardAction, ConnectorDraftChange, ConnectorPreview, ConnectorToolTrace, ImageGenToolTrace, MusicAction, MusicToolTrace, SearchSource, SearchToolTrace, VideoToolTrace } from '@/types';
 import { cn } from '@/lib/cn';
 import { generatedImageUrl, useWatermark } from '@/lib/watermark';
 import { Collapse } from '@/components/ui/Collapse';
@@ -563,8 +563,8 @@ export function ImageCard({ trace, settlingLabel }: { trace: ImageGenToolTrace; 
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
           <span className="line-clamp-2 text-fg">{subject}</span>
-          {chips.map((chip) => (
-            <span key={chip} className="rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
+          {chips.map((chip, i) => (
+            <span key={`${i}-${chip}`} className="rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
           ))}
           {hasDetails && (
             <button
@@ -674,8 +674,8 @@ export function MusicCard({ trace, settlingLabel }: { trace: MusicToolTrace; set
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
           <span className="line-clamp-1 text-fg">{trace.title}</span>
-          {chips.map((chip) => (
-            <span key={chip} className="max-w-[22rem] truncate rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
+          {chips.map((chip, i) => (
+            <span key={`${i}-${chip}`} className="max-w-[22rem] truncate rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
           ))}
           {!running && trace.success && summary && (
             <span className="text-[12px] tabular-nums text-fg-faint">{summary}</span>
@@ -740,8 +740,8 @@ export function VideoCard({ trace, settlingLabel }: { trace: VideoToolTrace; set
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
           <span className="line-clamp-1 text-fg">{trace.title}</span>
-          {chips.map((chip) => (
-            <span key={chip} className="rounded-full bg-surface-2 px-2 py-px text-[11.5px] tabular-nums text-fg-soft">{chip}</span>
+          {chips.map((chip, i) => (
+            <span key={`${i}-${chip}`} className="rounded-full bg-surface-2 px-2 py-px text-[11.5px] tabular-nums text-fg-soft">{chip}</span>
           ))}
         </div>
         {running && (
@@ -798,10 +798,46 @@ function argumentChips(args: Record<string, unknown> | undefined): string[] {
   if (!args) return [];
   const chips: string[] = [];
   for (const value of Object.values(args)) {
-    if ((typeof value === 'string' && value.trim() && value.length <= 24) || typeof value === 'number') chips.push(String(value));
+    const text = (typeof value === 'string' && value.trim() && value.length <= 24) || typeof value === 'number' ? String(value) : '';
+    // 起止是同一天之类的重复值只显示一次（也免得 React key 重复）
+    if (text && !chips.includes(text)) chips.push(text);
     if (chips.length >= 3) break;
   }
   return chips;
+}
+
+/** connectors.json 里 icon 能填的名字；没填或不认识的用插头 */
+const CONNECTOR_ICONS: Record<string, LucideIcon> = {
+  cloud: Cloud,
+  calendar: CalendarDays,
+};
+
+/** 草案里改动前后的值：对方服务已给成人能看的样子，这里只把空值、是否、列表、带名字的对象变成文字 */
+function changeValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '无';
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (Array.isArray(value)) return value.length ? value.map(changeValue).join('、') : '无';
+  if (typeof value === 'object') {
+    const name = (value as Record<string, unknown>).name;
+    return typeof name === 'string' && name ? name : JSON.stringify(value);
+  }
+  const text = String(value);
+  return text.length > 60 ? `${text.slice(0, 60)}…` : text;
+}
+
+function ChangeList({ changes }: { changes: ConnectorDraftChange[] }) {
+  return (
+    <>
+      {changes.map((c, i) => (
+        <p key={i}>
+          <span className="text-fg-faint">{c.field}：</span>
+          <span className="text-fg-faint line-through decoration-fg-faint/40">{changeValue(c.before)}</span>
+          <span className="text-fg-faint"> → </span>
+          <span className="text-fg">{changeValue(c.after)}</span>
+        </p>
+      ))}
+    </>
+  );
 }
 
 function fileList(files: string[] | undefined, count: number | undefined): string {
@@ -817,6 +853,7 @@ export function ConnectorCard({ trace, messageId, traceIndex }: { trace: Connect
   const failed = !running && trace.success === false;
   const chips = argumentChips(trace.arguments);
   const label = `${trace.service} · ${trace.title}`;
+  const Icon = CONNECTOR_ICONS[trace.icon ?? ''] ?? Plug;
 
   return (
     <div className="my-3">
@@ -826,11 +863,11 @@ export function ConnectorCard({ trace, messageId, traceIndex }: { trace: Connect
           {running ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
           ) : (
-            <Cloud className={cn('h-3.5 w-3.5', failed ? 'text-danger' : 'text-fg-faint')} />
+            <Icon className={cn('h-3.5 w-3.5', failed ? 'text-danger' : 'text-fg-faint')} />
           )}
           <span className={cn(running ? 'shimmer-text' : 'text-fg-soft')}>{label}</span>
-          {chips.map((chip) => (
-            <span key={chip} className="max-w-[12rem] truncate rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
+          {chips.map((chip, i) => (
+            <span key={`${i}-${chip}`} className="max-w-[12rem] truncate rounded-full bg-surface-2 px-2 py-px text-[11.5px] text-fg-soft">{chip}</span>
           ))}
           {running && <Seconds value={elapsed} />}
         </div>
@@ -922,6 +959,7 @@ function DraftPanel({ trace, messageId, traceIndex }: { trace: ConnectorToolTrac
                     {part.reason && <span className="text-fg-faint">（{part.reason}）</span>}
                   </p>
                 ))}
+                {step.changes?.length ? <ChangeList changes={step.changes} /> : null}
               </div>
             </li>
           ))}
@@ -932,7 +970,7 @@ function DraftPanel({ trace, messageId, traceIndex }: { trace: ConnectorToolTrac
           {draft.result.map((r) => (
             <p key={r.step}>
               第 {r.step} 步
-              {r.ok ? <span className="tabular-nums">：完成 {r.ok} 个</span> : null}
+              {r.ok ? <span className="tabular-nums">：完成{r.ok > 1 ? ` ${r.ok} 个` : ''}</span> : null}
               {r.skipped ? <span className="tabular-nums">，跳过 {r.skipped} 个</span> : null}
               {r.failed?.length ? <span className="text-danger">，失败：{r.failed.join('；')}</span> : null}
               {r.note && <span className="text-fg-faint">（{r.note}）</span>}

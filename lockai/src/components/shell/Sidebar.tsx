@@ -18,6 +18,7 @@ import {
   SquarePen,
   Sun,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type { AuthState, ChatSession } from '@/types';
 import type { ChatActivity } from '@/components/AppShell';
@@ -27,6 +28,7 @@ import { cn, modKey } from '@/lib/cn';
 import { LockMark, Wordmark } from '@/components/brand/LockMark';
 import { MenuItem, MenuSeparator, Popover } from '@/components/ui/Popover';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { useCloseOnBack } from '@/lib/useCloseOnBack';
 
 interface SidebarProps {
   sessions: ChatSession[];
@@ -45,6 +47,8 @@ interface SidebarProps {
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
+  /** 成员额度（只有管理员看得到） */
+  onOpenAdmin: () => void;
 }
 
 /* ------------------------------------------------------------------ */
@@ -279,6 +283,7 @@ export function Sidebar(props: SidebarProps) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [mobileOpen, onMobileClose]);
+  useCloseOnBack(mobileOpen, onMobileClose);
 
   return (
     <>
@@ -303,7 +308,12 @@ export function Sidebar(props: SidebarProps) {
   );
 }
 
-function UserMenu({ onOpenSettings, onOpenShortcuts, compact }: { onOpenSettings: () => void; onOpenShortcuts: () => void; compact?: boolean }) {
+function UserMenu({ onOpenSettings, onOpenShortcuts, onOpenAdmin, compact }: {
+  onOpenSettings: () => void;
+  onOpenShortcuts: () => void;
+  onOpenAdmin: () => void;
+  compact?: boolean;
+}) {
   const router = useRouter();
   const { user, avatarUrl, onError } = useAvatar();
   const [open, setOpen] = useState(false);
@@ -353,6 +363,16 @@ function UserMenu({ onOpenSettings, onOpenShortcuts, compact }: { onOpenSettings
             onOpenShortcuts();
           }}
         />
+        {user?.isAdmin && (
+          <MenuItem
+            icon={<Users className="h-4 w-4" />}
+            label="成员额度"
+            onSelect={() => {
+              setOpen(false);
+              onOpenAdmin();
+            }}
+          />
+        )}
         <MenuSeparator />
         <MenuItem
           icon={<LogOut className="h-4 w-4" />}
@@ -382,6 +402,7 @@ function Panel({
   onOpenSearch,
   onOpenSettings,
   onOpenShortcuts,
+  onOpenAdmin,
   mobile,
 }: SidebarProps & { mobile?: boolean }) {
   const groups = useMemo(() => groupSessions(sessions), [sessions]);
@@ -465,13 +486,13 @@ function Panel({
       </nav>
 
       <div className="shrink-0 border-t border-line p-2">
-        <UserMenu onOpenSettings={onOpenSettings} onOpenShortcuts={onOpenShortcuts} />
+        <UserMenu onOpenSettings={onOpenSettings} onOpenShortcuts={onOpenShortcuts} onOpenAdmin={onOpenAdmin} />
       </div>
     </div>
   );
 }
 
-function Rail({ onToggleCollapsed, activity, onNewChat, onOpenSearch, onOpenSettings, onOpenShortcuts }: SidebarProps) {
+function Rail({ onToggleCollapsed, activity, onNewChat, onOpenSearch, onOpenSettings, onOpenShortcuts, onOpenAdmin }: SidebarProps) {
   const [hover, setHover] = useState(false);
   const btn = 'flex h-10 w-10 items-center justify-center rounded-xl text-fg-soft transition-colors hover:bg-surface-2 hover:text-fg';
   return (
@@ -505,7 +526,7 @@ function Rail({ onToggleCollapsed, activity, onNewChat, onOpenSearch, onOpenSett
         </Tooltip>
       </div>
       <div className="mt-auto">
-        <UserMenu compact onOpenSettings={onOpenSettings} onOpenShortcuts={onOpenShortcuts} />
+        <UserMenu compact onOpenSettings={onOpenSettings} onOpenShortcuts={onOpenShortcuts} onOpenAdmin={onOpenAdmin} />
       </div>
     </div>
   );

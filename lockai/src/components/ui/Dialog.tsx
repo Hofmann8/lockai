@@ -4,6 +4,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { useCloseOnBack } from '@/lib/useCloseOnBack';
 
 interface DialogProps {
   open: boolean;
@@ -18,6 +19,7 @@ interface DialogProps {
 
 export function Dialog({ open, onClose, title, children, className, align = 'center', hideClose }: DialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  useCloseOnBack(open, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -53,7 +55,9 @@ export function Dialog({ open, onClose, title, children, className, align = 'cen
         aria-modal="true"
         tabIndex={-1}
         className={cn(
-          'relative w-full max-w-md rounded-3xl border border-line bg-surface shadow-pop outline-none animate-lock-in',
+          'relative w-full rounded-3xl border border-line bg-surface shadow-pop outline-none animate-lock-in',
+          // cn 只拼接不去重：调用方给了宽度就不加默认宽度，否则生成的 CSS 里 max-w-md 排在后面会盖掉它
+          !/(^|\s)max-w-/.test(className ?? '') && 'max-w-md',
           className,
         )}
       >

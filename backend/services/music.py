@@ -446,6 +446,8 @@ class MusicService:
 
     def upload(self, url: str, name: str) -> str:
         """把一段音频（OSS 地址）转进 Suno，返回任务编号；完成后的 clipId 用 fetch 拿"""
+        if self.storage:
+            url = self.storage.signed_url(url)  # Suno 自己来取，私有桶的文件给限时地址
         return self.submit_raw("/suno/uploads/audio", {
             "name": (name or "audio")[:60], "url": url, "upload_type": "NORMAL",
             "speed_multiplier": 1, "speed_multiplier_fix": True,
@@ -477,6 +479,8 @@ class MusicService:
         return parse_fetch(self._post("/suno/fetch", {"ids": [task_id]}))
 
     def _download(self, url: str, read_timeout: float = 120.0) -> bytes:
+        if self.storage:
+            url = self.storage.signed_url(url)
         with build_http_client(httpx.Timeout(connect=10.0, read=read_timeout, write=10.0, pool=10.0)) as client:
             resp = client.get(url, follow_redirects=True)
         if resp.status_code != 200 or not resp.content:

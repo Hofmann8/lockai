@@ -137,6 +137,7 @@ class ChatMessage(db.Model):
     reasoning = db.Column(db.Text, nullable=True)  # 模型的思考过程（上游返回时才有）
     reasoning_seconds = db.Column(db.Integer, nullable=True)
     reasoning_tokens = db.Column(db.Integer, nullable=True)
+    credits = db.Column(db.Float, nullable=True)  # 这条回答一共扣的 credits（计费模型才有），按档位统计花费分布用
     # 回答被停下的原因（user：用户点了停止；evicted / timeout 见 services/runs.py）；正常结束的为空
     stopped = db.Column(db.String(20), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -250,10 +251,42 @@ class CampbellQuota(db.Model):
     __tablename__ = 'campbell_quotas'
 
     user_id = db.Column(db.String(36), primary_key=True)
-    tier = db.Column(db.Integer, nullable=False, default=1)
+    tier = db.Column(db.Integer, nullable=False, default=1)  # 长期档位
+    # 临时档位：到期前代替长期档位，到期后自动回到长期档位（管理员发放，见 services/usage.py）
+    temp_tier = db.Column(db.Integer, nullable=True)
+    temp_tier_until = db.Column(db.DateTime, nullable=True)  # UTC
     window_started_at = db.Column(db.DateTime, nullable=True)  # UTC
     window_units = db.Column(db.Float, nullable=False, default=0.0)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CreditGrant(db.Model):
+    """管理员单独发的额外 credits：每周额度用完后才扣，先扣最早到期的。可以限时或长期有效，可以收回。"""
+    __tablename__ = 'credit_grants'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.String(36), nullable=False, index=True)
+    credits = db.Column(db.Float, nullable=False)
+    used = db.Column(db.Float, nullable=False, default=0.0)  # credits
+    expires_at = db.Column(db.DateTime, nullable=True)  # UTC；空表示长期有效
+    note = db.Column(db.String(200), nullable=True)
+    granted_by = db.Column(db.String(36), nullable=True)
+    granted_by_name = db.Column(db.String(100), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    revoked_at = db.Column(db.DateTime, nullable=True)
+
+
+class QuotaEvent(db.Model):
+    """额度的管理操作记录：谁在什么时候给谁改了档位、发了或收回了 credits"""
+    __tablename__ = 'quota_events'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.String(36), nullable=False, index=True)
+    admin_id = db.Column(db.String(36), nullable=True)
+    admin_name = db.Column(db.String(100), nullable=True)
+    action = db.Column(db.String(30), nullable=False)  # tier / temp_tier / temp_tier_end / credits / credits_revoke
+    summary = db.Column(db.String(300), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
 class CampbellUsage(db.Model):

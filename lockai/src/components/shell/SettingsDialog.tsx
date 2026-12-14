@@ -8,7 +8,7 @@ import { getAuthState } from '@/lib/auth';
 import { getUsage, recordWatermarkChoice, type CampbellUsage } from '@/lib/api';
 import { cn } from '@/lib/cn';
 
-function Segmented<T extends string>({
+export function Segmented<T extends string>({
   value,
   options,
   onChange,
@@ -130,58 +130,21 @@ function WatermarkOffDialog({ open, onClose }: { open: boolean; onClose: () => v
   );
 }
 
-/** 两三个互斥选项、每个都需要一句解释时用：比分段按钮多一行说明 */
-function ChoiceCards<T extends string>({
-  value,
-  options,
-  onChange,
-}: {
-  value: T;
-  options: Array<{ value: T; label: string; description: string }>;
-  onChange: (value: T) => void;
-}) {
-  return (
-    <div role="radiogroup" className="grid grid-cols-2 gap-2">
-      {options.map((o) => {
-        const active = value === o.value;
-        return (
-          <button
-            key={o.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => onChange(o.value)}
-            className={cn(
-              'relative rounded-2xl border px-3.5 py-3 text-left transition-[border-color,background-color,box-shadow] duration-150',
-              active ? 'border-line-strong bg-surface shadow-soft' : 'border-line hover:border-line-strong hover:bg-surface/60',
-            )}
-          >
-            <span className="flex items-center gap-2 text-[13px] font-medium text-fg">
-              <span
-                className={cn(
-                  'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border transition-colors',
-                  active ? 'border-ink bg-ink' : 'border-line-strong',
-                )}
-              >
-                {active && <span className="h-1.5 w-1.5 rounded-full bg-ink-fg animate-pop" />}
-              </span>
-              {o.label}
-            </span>
-            <span className="mt-1.5 block text-[11.5px] leading-relaxed text-fg-faint">{o.description}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /** 重置时间按本地时间显示：11月20日 14:05 */
 function resetLabel(iso: string) {
   const d = new Date(iso);
   return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-function Meter({ label, used, limit }: { label: string; used: number | null; limit: number }) {
+/** 到期时间是那天结束时（次日零点），显示成那一天：12月31日 */
+function untilLabel(iso: string) {
+  const d = new Date(new Date(iso).getTime() - 1000);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function Meter({ label, used: rawUsed, limit }: { label: string; used: number | null; limit: number }) {
+  // 超出周额的部分扣的是额外 credits，这里封顶
+  const used = rawUsed === null ? null : Math.min(rawUsed, limit);
   const loading = used === null;
   const pct = !loading && limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
   const exhausted = !loading && used >= limit;
@@ -265,29 +228,38 @@ export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () =
         </section>
         <WatermarkOffDialog open={confirmWatermarkOff} onClose={() => setConfirmWatermarkOff(false)} />
 
-        <section className="border-t border-line pb-4 pt-3">
-          <div className="text-[13.5px] text-fg">文档和幻灯片</div>
-          <div className="mb-2.5 mt-0.5 text-xs leading-relaxed text-fg-faint">写文档、做演示时更看重哪一点；对话里另有要求时以对话为准</div>
-          <ChoiceCards
-            value={settings.delivery}
-            options={[
-              { value: 'quality', label: '排版质量优先', description: '版面精致考究，拿来就能提交、展示' },
-              { value: 'editable', label: '方便编辑优先', description: '拿到就能动手改，适合还要打磨的稿子' },
-            ]}
-            onChange={(value) => saveSettings({ delivery: value })}
-          />
-        </section>
-
-        <section className="mt-1 rounded-2xl border border-line p-4">
+        <section className="mt-3 rounded-2xl border border-line p-4">
           <div className="mb-3 flex items-center justify-between gap-3">
             <span className="text-[13.5px] font-medium text-fg">Campbell 用量</span>
-            {usage && <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] text-accent-ink">{usage.tier.name}</span>}
+            {usage && (
+              <span className="flex items-center gap-2">
+                {usage.tier.until && (
+                  <span className="text-[11px] text-fg-faint">{untilLabel(usage.tier.until)}结束</span>
+                )}
+                <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] text-accent-ink">{usage.tier.name}</span>
+              </span>
+            )}
           </div>
           <Meter label="本周" used={usage?.week.credits ?? null} limit={usage?.limits.weekly ?? 200} />
           {usage && (
             <p className="mt-2 text-[11.5px] tabular-nums text-fg-faint">
               {usage.resets_at ? `${resetLabel(usage.resets_at)} 重置` : '首次使用起 7 天为一个周期'}
             </p>
+          )}
+          {usage?.extra && usage.extra.balance > 0 && (
+            <div className="mt-3 flex items-baseline justify-between border-t border-line pt-3 text-[12.5px]">
+              <span className="text-fg-soft">额外 credits</span>
+              <span className="tabular-nums text-fg">
+                {Math.round(usage.extra.balance * 10) / 10}
+                {usage.extra.grants[0]?.expires_at && (
+                  <span className="ml-2 text-[11px] text-fg-faint">
+                    {usage.extra.grants.length > 1
+                      ? `其中 ${Math.round(usage.extra.grants[0].remaining * 10) / 10} 在${untilLabel(usage.extra.grants[0].expires_at)}到期`
+                      : `${untilLabel(usage.extra.grants[0].expires_at)}到期`}
+                  </span>
+                )}
+              </span>
+            </div>
           )}
         </section>
 

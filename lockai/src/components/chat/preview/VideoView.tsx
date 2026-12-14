@@ -200,7 +200,7 @@ export default function VideoView({ file }: { file: FileArtifact }) {
             onPointerLeave={() => playing && setIdle(true)}
             className={cn(
               'group/frame relative overflow-hidden bg-black',
-              fullscreen ? 'flex h-screen w-screen items-center justify-center' : 'rounded-2xl shadow-[0_24px_60px_-20px_oklch(0_0_0/0.7),0_0_0_1px_oklch(1_0_0/0.06)]',
+              fullscreen ? 'flex h-dvh w-screen items-center justify-center' : 'rounded-2xl shadow-[0_24px_60px_-20px_oklch(0_0_0/0.7),0_0_0_1px_oklch(1_0_0/0.06)]',
               !showControls && 'cursor-none',
             )}
             style={fullscreen ? undefined : { width: `min(100cqw, calc(100cqh * ${aspect}))`, aspectRatio: String(aspect) }}
@@ -233,7 +233,7 @@ export default function VideoView({ file }: { file: FileArtifact }) {
               onVolumeChange={(e) => { setVolume(e.currentTarget.volume); setMuted(e.currentTarget.muted); }}
               onRateChange={(e) => setRate(e.currentTarget.playbackRate)}
               onError={() => setFailed(true)}
-              className={cn('block h-full w-full object-contain', fullscreen && 'max-h-screen max-w-[100vw]')}
+              className={cn('block h-full w-full object-contain', fullscreen && 'max-h-dvh max-w-[100vw]')}
             />
 
             {/* 中间的大按钮：没在放、或者放完了 */}

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { loadAuth, onAuthStateChange } from '@/lib/auth';
+import { capturePrefill } from '@/lib/prefill';
 import { LockMark } from '@/components/brand/LockMark';
 
 interface AuthGuardProps {
@@ -19,6 +20,8 @@ export function AuthGuard({ children }: AuthGuardProps) {
   const [isAuthed, setIsAuthed] = useState(false);
 
   useEffect(() => {
+    // 直接打开 /chat?q=… 又还没登录时，跳去登录前先把这句话收起来
+    capturePrefill();
     let alive = true;
     const apply = (authed: boolean) => {
       setIsAuthed(authed);

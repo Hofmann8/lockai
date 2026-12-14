@@ -317,7 +317,8 @@ class SandboxService:
             rel = input_relpath(item)
             url = str(item.get("url") or "")
             if rel and url.startswith("http"):
-                wanted.setdefault(rel, url)
+                storage = getattr(self, "storage", None)
+                wanted.setdefault(rel, storage.sandbox_url(url) if storage else url)
         if not wanted:
             return
         try:
@@ -359,7 +360,7 @@ class SandboxService:
             digest = hashlib.sha1(f"{session_id}:{path}:{mtime}".encode()).hexdigest()[:10]
             key = f"users/{user_id or 'anonymous'}/sessions/{session_id}/files/{digest}/{name}"
             mime = guess_mime(name)
-            put_url = self.storage.presign("PUT", key, expires=1800, content_type=mime)
+            put_url = self.storage.presign("PUT", key, expires=1800, content_type=mime, for_sandbox=True)
             if not put_url:
                 continue
             uploads.append(
@@ -399,7 +400,7 @@ class SandboxService:
         links, uploads = [], []
         for i, item in enumerate(targets):
             key = f"{item['key']}.preview.pdf"
-            put_url = self.storage.presign("PUT", key, expires=1800, content_type="application/pdf")
+            put_url = self.storage.presign("PUT", key, expires=1800, content_type="application/pdf", for_sandbox=True)
             if not put_url:
                 continue
             ext = posixpath.splitext(item["name"])[1].lower()
@@ -445,7 +446,7 @@ class SandboxService:
             if not size or size > MAX_SNAPSHOT_BYTES:
                 print(f"[Sandbox] 跳过快照 {session_id}: {size} bytes")
                 return False
-            put_url = self.storage.presign("PUT", snapshot_key(session_id), expires=1800, content_type="application/gzip")
+            put_url = self.storage.presign("PUT", snapshot_key(session_id), expires=1800, content_type="application/gzip", for_sandbox=True)
             report = self._run_quiet(
                 sandbox,
                 f"curl -sf -X PUT -H 'Content-Type: application/gzip' --upload-file /tmp/ws.tgz {shlex.quote(put_url)} "
@@ -466,7 +467,7 @@ class SandboxService:
     def _restore_snapshot(self, sandbox, session_id: str) -> bool:
         if not self.storage.exists(snapshot_key(session_id)):
             return False
-        get_url = self.storage.presign("GET", snapshot_key(session_id), expires=1800)
+        get_url = self.storage.presign("GET", snapshot_key(session_id), expires=1800, for_sandbox=True)
         out = self._run_quiet(
             sandbox,
             f"curl -sfL --max-time 300 {shlex.quote(get_url)} | tar xzf - -C {HOME} && echo restored",

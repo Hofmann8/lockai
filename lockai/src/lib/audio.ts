@@ -67,7 +67,7 @@ function encodePcmChunk(samples: Int16Array): ArrayBuffer {
 function mapRecordingError(error: unknown): Error {
   if (error instanceof DOMException) {
     if (error.name === 'NotAllowedError') {
-      return new Error('没有麦克风权限，请允许浏览器访问麦克风');
+      return new Error('没有麦克风权限，允许后再试');
     }
     if (error.name === 'NotFoundError') {
       return new Error('没有检测到可用麦克风');

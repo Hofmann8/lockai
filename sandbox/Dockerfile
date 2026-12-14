@@ -120,8 +120,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY fontconfig/64-lockai-office.conf /etc/fonts/conf.d/64-lockai-office.conf
 RUN fc-cache -f
 
-# 命令行工具：typst（Python 绑定包一层）、todocx（LaTeX / Markdown → 排好版的 Word）、slides2pdf（HTML 幻灯片 → PDF）、apply_patch（Codex 补丁格式改文件）
-COPY --chmod=755 bin/typst bin/todocx bin/slides2pdf bin/apply_patch /usr/local/bin/
+# 命令行工具：typst（Python 绑定包一层）、todocx（LaTeX / Markdown → 排好版的 Word）、slides2pdf（HTML 幻灯片 → PDF）、apply_patch（Codex 补丁格式改文件）、
+# checkdoc（交付前检查文档的硬伤，拼缩略图给 show 看）
+COPY --chmod=755 bin/typst bin/todocx bin/slides2pdf bin/apply_patch bin/checkdoc /usr/local/bin/
 
 # 模板：中文论文 LaTeX、HTML 幻灯片；Word 参考样式在构建时从 pandoc 默认样式生成
 COPY templates/ /opt/lockai/templates/

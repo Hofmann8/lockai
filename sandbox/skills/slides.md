@@ -1,15 +1,15 @@
-# 演示文稿（质量优先）：HTML 排版 → PDF
+# 演示文稿：HTML 排版 → PDF
 
-交付偏好是「质量优先」时做幻灯片用这条路线：用网页排版，版式、字体、配色都能精确控制，导出的 PDF 在任何电脑上放映都一样。
-偏好是「可编辑优先」、用户明确要能改的 PPT、或要改用户给的 .pptx 时，看 pptx.md。
+用户要网页式的演示文稿、或者只要 PDF（拿去放映、不打算改字）时用这条路线：网页排版，版式、字体、配色都能精确控制，导出的 PDF 在任何电脑上放映都一样。
+其他情况（默认、要能改字的 PPT、改用户给的 .pptx）看 pptx.md。
 
 ## 开工
 ```bash
 mkdir -p /home/user/work/deck && cp /opt/lockai/templates/slides/* /home/user/work/deck/ && cd /home/user/work/deck
 # deck.html 是示例：封面、要点页、大数字、章节页、左右分栏 + 条形图、时间线、引用、结尾。照着改，别从零写 CSS
-slides2pdf deck.html -o "/home/user/outputs/标题.pdf" --png /tmp/check
+slides2pdf deck.html -o "/home/user/outputs/标题.pdf"
 ```
-`slides2pdf` 会先检查每页有没有内容溢出（输出"注意: 第 N 页内容超出了页面"），再导出 PDF；`--png` 出每页小图给 `show` 自检。
+`slides2pdf` 会先检查每页有没有内容溢出（输出"注意: 第 N 页内容超出了页面"），再导出 PDF。
 
 ## 先想清楚再写
 1. 大纲：每页一个核心观点，标题写结论（"报名人数同比翻倍"）而不是话题（"报名情况"）。
@@ -29,10 +29,11 @@ slides2pdf deck.html -o "/home/user/outputs/标题.pdf" --png /tmp/check
 - 图片放在 deck 目录里用相对路径；网络图片先下载到本地。
 
 ## 必须交 PPT 文件时
-PDF 已经能直接放映。用户明确要 .pptx 但偏好是质量优先：`slides2pdf deck.html -o 标题.pdf --pptx "/home/user/outputs/标题.pptx"` 另出一份图片版（外观和 PDF 一样、字不能改），并在回复里说明；要能改字就按 pptx.md 重做。
+PDF 已经能直接放映。走了这条路线、用户又要 .pptx 文件时：`slides2pdf deck.html -o 标题.pdf --pptx "/home/user/outputs/标题.pptx"` 另出一份图片版（外观和 PDF 一样、字不能改），并在回复里说明；要能改字就按 pptx.md 重做。
 
-## 自检
-`show` 看封面、最密的一页、图表页：有没有溢出、重叠、空白过多、字太小。有"内容超出"的提示一定要改。
+## 检查
+`checkdoc "/home/user/outputs/标题.pdf"`，同一次调用里 `show: ["/tmp/checkdoc/sheet-1.png"]`。`slides2pdf` 报了"内容超出"一定要改；缩略图里再看重叠、空白过多、字太小。
+只修它报的和缩略图里一眼能看出的问题，改完用 `--pages` 只复查改过的页，然后交付。
 
 ## 交付
 PDF 写到 `/home/user/outputs/<标题>.pdf`；HTML 源文件留在 work，不放进 outputs。

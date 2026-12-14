@@ -35,7 +35,7 @@ def test_tiers_are_200_1000_10000():
 
 def test_no_window_until_first_charge(service):
     summary = service.get_summary("u1")
-    assert summary["tier"] == {"level": 1, "name": "标准", "weekly": 200}
+    assert summary["tier"] == {"level": 1, "name": "标准", "weekly": 200, "until": None}
     assert summary["week"]["credits"] == 0 and summary["resets_at"] is None
     assert summary["remaining"]["weekly"] == 200
     # 旧客户端读的字段还在
@@ -93,3 +93,73 @@ def test_tier_raises_the_limit(service):
 def test_failed_calls_and_zero_units_do_not_start_a_window(service):
     service.record_fixed_call("u1", 0)
     assert service.get_week("u1")["resets_at"] is None
+
+
+# ---------------- 临时档位与额外 credits ----------------
+
+def test_temp_tier_overrides_until_it_expires(service):
+    service.set_tier("u1", 1)
+    service.set_temp_tier("u1", 2, datetime.utcnow() + timedelta(days=3))
+    tier = service.get_tier("u1")
+    assert tier["name"] == "加量" and tier["weekly"] == 1000 and tier["until"]
+    row = db.session.get(CampbellQuota, "u1")
+    row.temp_tier_until = datetime.utcnow() - timedelta(seconds=1)
+    db.session.commit()
+    assert service.get_tier("u1") == {"level": 1, "name": "标准", "weekly": 200, "until": None}
+
+
+def test_setting_the_long_term_tier_ends_the_temp_tier(service):
+    service.set_temp_tier("u1", 2, datetime.utcnow() + timedelta(days=3))
+    service.set_tier("u1", 1)
+    assert service.get_tier("u1")["until"] is None
+    assert db.session.get(CampbellQuota, "u1").temp_tier is None
+
+
+def test_extra_credits_only_drawn_after_the_week_runs_out(service):
+    grant = service.grant_credits("u1", 50)
+    _spend(service, "u1", 150)
+    assert grant.used == 0
+    _spend(service, "u1", 80)  # 50 进周额，30 从额外里扣
+    assert round(grant.used, 6) == 30
+    assert service.get_summary("u1")["extra"]["balance"] == 20
+    assert service.check("u1", 20)[0] is True
+    assert service.check("u1", 21)[0] is False
+
+
+def test_extra_credits_drawn_earliest_expiry_first(service):
+    forever = service.grant_credits("u1", 100)
+    later = service.grant_credits("u1", 100, expires_at=datetime.utcnow() + timedelta(days=10))
+    soon = service.grant_credits("u1", 30, expires_at=datetime.utcnow() + timedelta(days=2))
+    _spend(service, "u1", 200 + 50)
+    assert (soon.used, round(later.used, 6), forever.used) == (30, 20, 0)
+
+
+def test_expired_and_revoked_credits_do_not_count(service):
+    old = service.grant_credits("u1", 100, expires_at=datetime.utcnow() + timedelta(days=1))
+    revoked = service.grant_credits("u1", 100)
+    old.expires_at = datetime.utcnow() - timedelta(seconds=1)
+    service.revoke_grant(revoked)
+    assert service.extra_balance("u1") == 0
+    _spend(service, "u1", 200)
+    assert service.check("u1", 1)[0] is False
+    assert old.used == 0 and revoked.used == 0
+
+
+def test_tier_change_mid_week_does_not_draw_past_overage(service):
+    service.set_tier("u1", 2)
+    _spend(service, "u1", 600)
+    grant = service.grant_credits("u1", 100)
+    service.set_tier("u1", 1)  # 降档后已经超出 400，不追扣
+    _spend(service, "u1", 10)
+    assert round(grant.used, 6) == 10
+
+
+def test_available_counts_the_rest_of_the_week_plus_extra_credits(service):
+    assert service.available("u1") == 200
+    service.grant_credits("u1", 50)
+    _spend(service, "u1", 150)
+    assert service.available("u1") == 100
+    _spend(service, "u1", 80)  # 周额用完，额外里还剩 20
+    assert service.available("u1") == 20
+    _spend(service, "u1", 30)  # 超出的部分不算负数
+    assert service.available("u1") == 0

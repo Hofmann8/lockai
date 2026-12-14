@@ -1,14 +1,10 @@
 import type { ThinkingLevel } from '@/types';
 
-/** 文档 / 幻灯片交付：排版质量优先（LaTeX、网页排版出 PDF，另转 Word）或方便编辑优先（直接出 Word / PPT） */
-export type DeliveryMode = 'quality' | 'editable';
-
 export interface ChatSettings {
   selectedModelId: string | null;
   thinkingLevel: ThinkingLevel;
   /** 回答结束后给出追问建议 */
   suggestions: boolean;
-  delivery: DeliveryMode;
   /** 生成的图片带 LockAI 水印（关闭要先确认标识义务，见 SettingsDialog） */
   watermark: boolean;
 }
@@ -20,7 +16,6 @@ const defaultSettings: ChatSettings = {
   selectedModelId: 'scooby',
   thinkingLevel: 'standard',
   suggestions: true,
-  delivery: 'quality',
   watermark: true,
 };
 
@@ -35,9 +30,8 @@ function normalizeSettings(raw: Record<string, unknown>): ChatSettings {
   }
   merged.suggestions = merged.suggestions !== false;
   merged.watermark = merged.watermark !== false;
-  if (!['quality', 'editable'].includes(merged.delivery as string)) {
-    merged.delivery = 'quality';
-  }
+  // 交付偏好已去掉（格式由对话决定），旧版存下的值丢掉
+  delete (merged as { delivery?: unknown }).delivery;
   return merged;
 }
 

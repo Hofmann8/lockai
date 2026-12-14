@@ -904,7 +904,7 @@ class ImageService:
             "prompt": prompt,
             "n": 1,
             "size": size,
-            "image": image_urls[:5],
+            "image": [self.storage.signed_url(u) if self.storage else u for u in image_urls[:5]],
         }
         if not model_id.startswith("gemini"):
             payload["quality"] = quality
@@ -1231,6 +1231,8 @@ class ImageService:
     def _download_source_image(self, url: str) -> tuple[bytes | None, str | None]:
         try:
             fetch_url = strip_image_processing(url)
+            if self.storage:
+                fetch_url = self.storage.signed_url(fetch_url)
             with build_http_client(IMAGE_GEN_TIMEOUT) as client:
                 resp = client.get(fetch_url)
             if resp.status_code != 200:

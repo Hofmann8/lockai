@@ -21,12 +21,9 @@
 - 表格：设 `table.style = 'Table Grid'`，表头加粗、浅灰底；数字右对齐。
 - 页边距默认 2.54 / 3.17 cm，一般不用改。
 
-## 自检（必须做）
-```bash
-soffice --headless --convert-to pdf --outdir /tmp/check /home/user/outputs/x.docx >/dev/null 2>&1
-pdftoppm -png -r 50 -f 1 -l 3 /tmp/check/x.pdf /tmp/check/p
-```
-`show` 看前几页：中文是否正常、标题层级是否清楚、表格是否撑破页面、有没有空白页。
+## 检查
+`checkdoc /home/user/outputs/x.docx`（自动转 PDF 再查），同一次调用里 `show: ["/tmp/checkdoc/sheet-1.png"]`：它报空白页、超出页面的文字、残留的占位符；缩略图里再看标题层级、表格是否撑破页面。
+只修它报的和缩略图里一眼能看出的问题，改完用 `--pages` 只复查改过的页，然后交付。
 
 ## 交付
 写到 `/home/user/outputs/`，文件名用中文也可以（如 `活动通知.docx`）。批量生成的多个文件打成一个 zip 再交付。

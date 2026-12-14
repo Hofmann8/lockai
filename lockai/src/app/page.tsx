@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Loader2 } from 'lucide-react';
 import { loadAuth, redirectToSSO } from '@/lib/auth';
+import { capturePrefill } from '@/lib/prefill';
 import { LockOrb } from '@/components/brand/LockOrb';
 import { Wordmark } from '@/components/brand/LockMark';
 
@@ -17,6 +18,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     setMounted(true);
+    capturePrefill();
     setFailed(new URLSearchParams(window.location.search).has('auth_error'));
     void loadAuth().then((state) => {
       if (state.isAuthenticated) router.replace('/chat');

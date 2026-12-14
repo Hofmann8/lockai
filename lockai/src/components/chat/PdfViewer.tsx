@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minus, MonitorPlay, Plus, X } fro
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { cn } from '@/lib/cn';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { useCloseOnBack } from '@/lib/useCloseOnBack';
 
 /* ------------------------------------------------------------------ */
 /* pdf.js：worker 和字体资源都从同源的 /pdfjs/ 取（scripts/copy-pdfjs-assets.mjs） */
@@ -152,6 +153,7 @@ function Presenter({ doc, pdfjs, sizes, start, onClose }: {
   const pageRef = useRef(page);
   useEffect(() => { pageRef.current = page; }, [page]);
   const close = useCallback(() => onClose(pageRef.current), [onClose]);
+  useCloseOnBack(true, close);
 
   useEffect(() => {
     const el = rootRef.current;

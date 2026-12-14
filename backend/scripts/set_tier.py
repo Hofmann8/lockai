@@ -3,6 +3,7 @@
 
 档位：1 标准（每周 200 credits，默认）、2 加量（1000）、3 畅用（10000），定义在 services/usage.py 的 TIERS。
 user_id 是 LockAuth 的用户编号（LockAI 里 users/<id>/ 的那个数）。
+平时用 LockAI 的管理面板调（标准、加量，可以限时）；畅用只用这个脚本设。这里设的是长期档位，同时结束临时档位。
 
 用法（在 backend 目录下）：
     python scripts/set_tier.py --db instance/lockai.db --list
@@ -20,6 +21,8 @@ DDL = """
 CREATE TABLE IF NOT EXISTS campbell_quotas (
     user_id VARCHAR(36) NOT NULL PRIMARY KEY,
     tier INTEGER NOT NULL,
+    temp_tier INTEGER,
+    temp_tier_until DATETIME,
     window_started_at DATETIME,
     window_units FLOAT NOT NULL,
     updated_at DATETIME
@@ -41,7 +44,8 @@ def main() -> int:
     if args.user and args.tier:
         conn.execute(
             "INSERT INTO campbell_quotas (user_id, tier, window_units, updated_at) VALUES (?, ?, 0, datetime('now')) "
-            "ON CONFLICT(user_id) DO UPDATE SET tier = excluded.tier, updated_at = datetime('now')",
+            "ON CONFLICT(user_id) DO UPDATE SET tier = excluded.tier, temp_tier = NULL, temp_tier_until = NULL, "
+            "updated_at = datetime('now')",
             (args.user, args.tier),
         )
         conn.commit()

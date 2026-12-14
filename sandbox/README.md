@@ -14,17 +14,18 @@ LockAI 的 `shell` 工具跑在阿里云函数计算云沙箱（E2B 协议兼容
 
 ## 文档和幻灯片怎么出
 
-用户在设置里选「排版质量优先」（默认）或「方便编辑优先」，后端把对应的交付偏好拼进系统提示（`backend/services/tool_contracts.py` 的 `DELIVERY_PREFERENCES`）。
+不设偏好，格式由对话决定（系统提示里的沙箱原则第 11 条，`backend/services/tool_contracts.py`）：
 
-| | 质量优先 | 编辑优先 |
+| | 默认 | 用户点名时 |
 |---|---|---|
-| 长文档 | LaTeX（`paper.tex`）→ xelatex 出 PDF；`todocx 论文.tex` 从源文件转一份 Word | Markdown → `todocx` 出 Word → LibreOffice 转 PDF |
-| 幻灯片 | HTML（`slides/base.css`，每页 1280×720）→ `slides2pdf` 出 PDF；要 PPT 文件加 `--pptx` 出图片版 | pptxgenjs 出可编辑 PPTX → LibreOffice 转 PDF |
+| 长文档 | Markdown → `todocx` 出 Word → LibreOffice 转同名 PDF | 要 LaTeX：`paper.tex` → xelatex 出 PDF，要 Word 再 `todocx 论文.tex` |
+| 幻灯片 | pptxgenjs 出可编辑 PPTX | 要网页式或只要 PDF：HTML（`slides/base.css`，每页 1280×720）→ `slides2pdf` 出 PDF |
 
 `bin/` 里的命令行工具（装在 `/usr/local/bin`）：
 
 - `todocx`：pandoc + `reference.docx` 转 Word，再用 python-docx 修细节（三线表、题注编号、参考文献、标题间距），中文排版照国内论文习惯（宋体小四、1.5 倍行距、首行缩进两字）
 - `slides2pdf`：Chromium 打印 PDF；先注入脚本检查每页是否溢出，没有 `<section class="slide">` 的空文件直接拒绝导出；`--png` 出小图自检
+- `checkdoc`：交付前检查 PDF / Word / PPT（Office 文件先用 LibreOffice 转 PDF）。用 PyMuPDF 一次列出空白页、超出页面的文字、中文落在不含中文的字体上、残留的占位符和 `??`；旁边有同名 `.log` 时再读 LaTeX 的缺字、未定义引用、浮动体过高、明显超出版心。缩略图固定写到 `/tmp/checkdoc/sheet-N.png`（每张 12 页），有问题的页放大拼成 `flagged.png`，模型可以在同一次调用里直接 `show`；`--pages` 只复查改过的页。查不出的：图片里的缺字、reportlab 默认字体把中文换成的黑块（PDF 里已经没有中文），这些靠看缩略图
 - `apply_patch`：Codex 补丁格式改文件（GPT 系模型的习惯用法），任何一块对不上就整个不落盘
 - `typst`：Python 绑定包一层，只支持 `compile`
 

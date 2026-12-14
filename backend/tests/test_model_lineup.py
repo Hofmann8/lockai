@@ -26,10 +26,15 @@ def _models_json():
         return {entry["id"]: entry for entry in json.load(fp)}
 
 
-def test_models_json_keeps_only_campbell_and_scooby_visible():
+def test_models_json_visible_lineup():
     registry = _models_json()
     visible = [mid for mid, cfg in registry.items() if cfg.get("visible")]
-    assert sorted(visible) == ["campbell", "scooby"]
+    assert sorted(visible) == ["campbell", "opus", "scooby"]
+    # Opus 5.5 走 Anthropic Messages API，只对加量以上开放
+    assert registry["opus"]["model"] == "claude-opus-5-5"
+    assert registry["opus"]["transport"] == "anthropic-messages"
+    assert registry["opus"]["min_tier"] == 2
+    assert not registry["opus"].get("identity_guard")
     assert "leo" not in registry
 
 
@@ -80,7 +85,9 @@ def test_identity_guard_appends_trailing_reminder():
 
     assert messages[-1]["role"] == "system"
     assert messages[-1]["content"] == get_identity_reminder("Campbell")
-    assert messages[-2] == {"role": "user", "content": "你是谁？"}
+    # 身份提醒前面是本轮的上下文（精确时间），再前面是用户这句
+    assert messages[-2]["role"] == "system" and messages[-2]["_volatile"] is True
+    assert messages[-3] == {"role": "user", "content": "你是谁？"}
 
 
 def test_models_without_identity_guard_get_no_reminder():
@@ -100,5 +107,7 @@ def test_models_without_identity_guard_get_no_reminder():
         current_user_message_id=None,
     )
 
-    assert messages[-1]["role"] == "user"
-    assert all(msg["role"] != "system" for msg in messages[1:])
+    # 末尾只有本轮的上下文（精确时间），没有身份提醒
+    assert messages[-1]["role"] == "system" and messages[-1]["_volatile"] is True
+    assert messages[-2]["role"] == "user"
+    assert [m for m in messages[1:] if m["role"] == "system"] == [messages[-1]]

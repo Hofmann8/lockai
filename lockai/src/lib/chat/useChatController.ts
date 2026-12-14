@@ -104,8 +104,9 @@ export interface LiveThinking {
 
 function resolveAvailableModelId(modelId: string | null | undefined, models: ChatModel[]): string {
   const target = (modelId || '').trim();
-  if (target && models.some((m) => m.id === target)) return target;
-  return models.find((m) => m.is_default)?.id || models[0]?.id || '';
+  // 档位还用不了的模型（locked）不选，退回默认
+  if (target && models.some((m) => m.id === target && !m.locked)) return target;
+  return models.find((m) => m.is_default && !m.locked)?.id || models.find((m) => !m.locked)?.id || '';
 }
 
 function draftFrom(input: ComposerDraft | string): ComposerDraft {
@@ -1130,7 +1131,6 @@ export function useChatController({ currentSessionId, setCurrentSessionId, loadS
           thinking: thinking.effective,
           reasoning_effort: thinking.effort,
           current_message_id: userMessage.id,
-          delivery: getSettings().delivery,
           ...(evict ? { evict } : {}),
           ...(options.action ? { action: options.action } : {}),
         },

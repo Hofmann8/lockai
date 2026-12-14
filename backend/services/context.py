@@ -45,7 +45,11 @@ def compact_turn(messages: list[dict[str, Any]], start: int, done_upto: int) -> 
 def compact_message(message: dict[str, Any]) -> dict[str, Any]:
     role = message.get("role")
     if role == "assistant" and message.get("tool_calls"):
-        return {**message, "tool_calls": [_compact_call(call) for call in message["tool_calls"]]}
+        calls = [_compact_call(call) for call in message["tool_calls"]]
+        if calls == message["tool_calls"]:
+            return message
+        # 工具参数改短了，Messages API 原样回传的内容块（_anthropic_content）就对不上了，去掉，按改过的重建
+        return {**{k: v for k, v in message.items() if k != "_anthropic_content"}, "tool_calls": calls}
     if role == "tool" and isinstance(message.get("content"), str):
         return {**message, "content": _clip(message["content"])}
     if role == "user" and isinstance(message.get("content"), list):

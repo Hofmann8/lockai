@@ -233,7 +233,8 @@ export interface ConnectorDraft {
   status: string;
   link?: string;
   expires_at?: string;
-  steps: { step: number; title: string; parts: ConnectorDraftPart[]; changes?: ConnectorDraftChange[] }[];
+  /** 一步可以拆成几部分（parts），也可以整步只有一个 mode / reason（LockMusic 这样给） */
+  steps: { step: number; title: string; parts?: ConnectorDraftPart[]; mode?: string; reason?: string; changes?: ConnectorDraftChange[] }[];
   result?: { step: number; mode?: string; ok?: number; skipped?: number; failed?: string[]; note?: string }[];
   can_undo?: boolean;
 }
@@ -334,6 +335,13 @@ export interface ChatModel {
   default_thinking?: boolean;
   tags?: string[];
   supports_reasoning_effort?: boolean;
+  /** 至少要哪个额度档位（1 标准 / 2 加量 / 3 畅用） */
+  min_tier?: number;
+  /** 当前用户的档位还用不了 */
+  locked?: boolean;
+  locked_note?: string;
+  /** 相对 Campbell 的计费倍数；大于 1 时菜单里标出来 */
+  cost_multiplier?: number;
 }
 
 // Chat request/response
@@ -348,8 +356,6 @@ export interface ChatRequest {
   reasoning_effort?: 'high' | 'max';
   current_message_id?: string;
   files?: FileArtifact[];
-  /** 文档 / 幻灯片的交付偏好 */
-  delivery?: 'quality' | 'editable';
   /** 同时回答已满时，用户选了要停下的那段对话 */
   evict?: string;
   /** 用户在外接工具卡片上点了确认 / 放弃 */

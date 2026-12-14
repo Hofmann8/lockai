@@ -34,6 +34,8 @@ export const metadata: Metadata = {
   description: "浙江大学 DFM 街舞社 Funk&Love 舞队内部 AI 应用平台",
   icons: {
     icon: "/favicon.ico",
+    // 显式写了 icons 会盖掉 app/apple-icon.png 的自动注入，这里一并写上
+    apple: { url: "/apple-icon.png", sizes: "180x180", type: "image/png" },
   },
 };
 

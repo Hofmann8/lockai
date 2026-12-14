@@ -5,11 +5,12 @@ import { createPortal } from 'react-dom';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
 import { ArrowUpRight, CalendarDays, ChevronDown, Clapperboard, Cloud, Download, Globe, ImageIcon, Loader2, Maximize2, Music, Plug, X, type LucideIcon } from 'lucide-react';
-import type { CardAction, ConnectorDraftChange, ConnectorPreview, ConnectorToolTrace, ImageGenToolTrace, MusicAction, MusicToolTrace, SearchSource, SearchToolTrace, VideoToolTrace } from '@/types';
+import type { CardAction, ConnectorDraftChange, ConnectorDraftPart,ConnectorPreview, ConnectorToolTrace, ImageGenToolTrace, MusicAction, MusicToolTrace, SearchSource, SearchToolTrace, VideoToolTrace } from '@/types';
 import { cn } from '@/lib/cn';
 import { generatedImageUrl, useWatermark } from '@/lib/watermark';
 import { Collapse } from '@/components/ui/Collapse';
 import { useHoldAnchor } from '@/lib/hooks/useScrollAnchor';
+import { useCloseOnBack } from '@/lib/useCloseOnBack';
 
 gsap.registerPlugin(useGSAP);
 
@@ -308,6 +309,7 @@ async function downloadImage(url: string) {
 
 export function Lightbox({ url, alt, onClose }: { url: string; alt: string; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
+  useCloseOnBack(true, onClose);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -810,6 +812,7 @@ function argumentChips(args: Record<string, unknown> | undefined): string[] {
 const CONNECTOR_ICONS: Record<string, LucideIcon> = {
   cloud: Cloud,
   calendar: CalendarDays,
+  music: Music,
 };
 
 /** 草案里改动前后的值：对方服务已给成人能看的样子，这里只把空值、是否、列表、带名字的对象变成文字 */
@@ -949,7 +952,7 @@ function DraftPanel({ trace, messageId, traceIndex }: { trace: ConnectorToolTrac
                 <span className="text-fg">{step.title}</span>
               </div>
               <div className="ml-5 mt-0.5 space-y-0.5 text-[12.5px] text-fg-soft">
-                {step.parts.map((part, i) => (
+                {(step.parts ?? (step.mode ? [{ mode: step.mode, reason: step.reason }] : [])).map((part: ConnectorDraftPart, i) => (
                   <p key={i}>
                     <span className={cn(part.mode === 'blocked' ? 'text-danger' : part.mode === 'request' ? 'text-accent' : '')}>
                       {MODE_LABEL[part.mode] ?? part.mode}

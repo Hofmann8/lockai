@@ -8,12 +8,13 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Generator, Optional
+from typing import Any, Callable, Generator, Optional
 
 import httpx
 
+from . import anthropic_messages
 from .http_client import build_http_client
-from .provider_runtime import ProviderRuntime
+from .provider_runtime import ProviderRuntime, sign_image_parts
 
 
 ENV_SUB_RE = re.compile(r'\$\{(\w+)\}')
@@ -35,6 +36,18 @@ DEEPSEEK_OUTPUT_CEILING = 131072
 
 # 换成 fallback 时这几项整组换成回退里的，不和主供应商的混用
 ENDPOINT_FIELDS = ("api_base", "api_key", "api_keys", "api_key_pool_prefix", "image_api_key", "image_api_key_env")
+
+
+def is_anthropic_messages(cfg: dict[str, Any] | None) -> bool:
+    """走 Anthropic Messages API 流式的模型（models.json 的 transport）"""
+    return str((cfg or {}).get("transport") or "").strip().lower() == "anthropic-messages"
+
+
+def _public_message(message: Any) -> Any:
+    """发给 OpenAI 兼容接口前去掉内部字段（_anthropic_content 之类）"""
+    if isinstance(message, dict) and any(str(k).startswith("_") for k in message):
+        return {k: v for k, v in message.items() if not str(k).startswith("_")}
+    return message
 
 
 def should_fall_back(status: int | None) -> bool:
@@ -60,6 +73,8 @@ class LLMService:
         self.qwen_base_url = os.environ.get("QWEN_API_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
         self.qwen_api_key = os.environ.get("QWEN_API_KEY", "")
         self.provider_runtime = ProviderRuntime(self)
+        # 本桶文件的固定地址 → 模型能直接下载的限时地址（AIService 接上存储后设置）
+        self.url_signer: Callable[[str], str] | None = None
 
         self.reload_models()
 
@@ -235,6 +250,12 @@ class LLMService:
     ) -> Generator[dict[str, Any], None, None]:
         """向一个供应商发一次流式请求。出错时的 error 事件带 status（连不上 / 超时为 None），
         由 stream_chat_completion 决定要不要换回退，转发前去掉。"""
+        if is_anthropic_messages(cfg):
+            yield from self._stream_anthropic(
+                cfg, messages, tools=tools, max_tokens=max_tokens,
+                enable_thinking=enable_thinking, reasoning_effort=reasoning_effort,
+            )
+            return
         api_key = self.get_api_key(cfg)
         payload = self._build_payload(
             cfg,
@@ -291,6 +312,44 @@ class LLMService:
                         }
                     if not finished:
                         print(f"[LLM] {cfg.get('model')} 的流没有结束原因就关了（数据 {lines} 行，{'有' if done else '没有'} [DONE]）")
+        except httpx.TimeoutException:
+            yield {"type": "error", "content": "请求超时"}
+        except Exception as exc:
+            print(f"[LLM] 异常: {type(exc).__name__}: {exc}")
+            yield {"type": "error", "content": f"请求失败: {exc}"}
+
+    def _stream_anthropic(
+        self,
+        cfg: dict[str, Any],
+        messages: list,
+        *,
+        tools: list[dict[str, Any]] | None,
+        max_tokens: int | None,
+        enable_thinking: bool | None,
+        reasoning_effort: str | None,
+    ) -> Generator[dict[str, Any], None, None]:
+        """Messages API（services/anthropic_messages.py）。思考一直开着，三档只调 effort"""
+        levels = cfg.get("thinking_levels") if isinstance(cfg.get("thinking_levels"), dict) else {}
+        effort = levels.get(thinking_level(enable_thinking, reasoning_effort))
+        body = anthropic_messages.build_body(
+            cfg,
+            sign_image_parts(messages, getattr(self, "url_signer", None)),
+            tools=tools,
+            effort=effort,
+            max_tokens=max_tokens,
+        )
+        headers = anthropic_messages.build_headers(self.get_api_key(cfg) or "", cfg.get("anthropic_betas"))
+        url = anthropic_messages.messages_endpoint(cfg.get("api_base") or "")
+        print(f"\n[LLM] 流式调用: {cfg.get('model')} via {cfg.get('id')}（Messages API，effort={effort or '默认'}）")
+        try:
+            with build_http_client(httpx.Timeout(connect=30.0, read=600.0, write=30.0, pool=30.0)) as client:
+                with client.stream("POST", url, headers=headers, json=body) as response:
+                    if response.status_code != 200:
+                        error_text = response.read().decode("utf-8", errors="replace")
+                        print(f"[LLM] 错误: {response.status_code} - {error_text[:500]}")
+                        yield {"type": "error", "content": f"API 请求失败: {response.status_code}", "status": response.status_code}
+                        return
+                    yield from anthropic_messages.translate_stream(anthropic_messages.iter_sse(response.iter_lines()))
         except httpx.TimeoutException:
             yield {"type": "error", "content": "请求超时"}
         except Exception as exc:
@@ -743,7 +802,7 @@ class LLMService:
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": cfg["model"],
-            "messages": messages,
+            "messages": [_public_message(m) for m in sign_image_parts(messages, getattr(self, "url_signer", None))],
             "stream": stream,
             "temperature": temperature if temperature is not None else cfg.get("temperature", self.temperature),
         }

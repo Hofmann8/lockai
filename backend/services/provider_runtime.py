@@ -9,7 +9,7 @@ import json
 import mimetypes
 import os
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -18,6 +18,28 @@ from .http_client import build_http_client
 from models import strip_assistant_reasoning
 
 from .tool_contracts import build_anthropic_tools
+
+
+def sign_image_parts(messages: list, signer: Callable[[str], str] | None) -> list:
+    """消息里的图片地址交给模型之前换成可以直接下载的地址（私有桶的限时地址）。不改原消息。"""
+    if not signer:
+        return messages
+    signed = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    image = part.get("image_url") if isinstance(part.get("image_url"), dict) else {}
+                    url = image.get("url")
+                    if isinstance(url, str) and url.startswith("http"):
+                        part = {**part, "image_url": {**image, "url": signer(url)}}
+                parts.append(part)
+            message = {**message, "content": parts}
+        signed.append(message)
+    return signed
+
 
 
 class ProviderRuntime:
@@ -61,6 +83,7 @@ class ProviderRuntime:
         extra_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         cfg = dict(model_config) if isinstance(model_config, dict) else self.llm.get_model_config(model_id)
+        messages = sign_image_parts(messages, getattr(self.llm, "url_signer", None))
         transport = self.resolve_transport(cfg)
         if transport.startswith("anthropic"):
             return self._build_anthropic_state(

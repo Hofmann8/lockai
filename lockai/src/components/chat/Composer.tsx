@@ -230,7 +230,13 @@ export function Composer({
     addPicked: (files: PickedFile[]) => attachFiles(files),
     setText: (text: string) => {
       setDraft((d) => ({ ...d, text }));
-      window.requestAnimationFrame(() => textRef.current?.focus());
+      window.requestAnimationFrame(() => {
+        const el = textRef.current;
+        if (!el) return;
+        el.focus();
+        // 光标放到末尾，接着往下写
+        el.setSelectionRange(el.value.length, el.value.length);
+      });
     },
     restore: (previous: ComposerDraft) => {
       setDraft((d) => (d.text || d.images.length || d.files.length || d.quotes.length || d.pastes.length ? d : previous));
@@ -547,13 +553,19 @@ export function Composer({
           </button>
           <Popover open={modelMenu} onOpenChange={setModelMenu} anchor={modelAnchor} placement="top-start" className="w-72">
             <MenuLabel>模型</MenuLabel>
-            {models.filter((m) => m.available).map((m) => (
+            {/* 档位还用不了的模型不显示 */}
+            {models.filter((m) => m.available && !m.locked).map((m) => (
               <MenuItem
                 key={m.id}
                 label={
                   <span className="flex items-center gap-2">
                     {m.name}
                     {m.is_default && <span className="text-[10.5px] text-fg-faint">默认</span>}
+                    {(m.cost_multiplier ?? 0) > 1 && (
+                      <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10.5px] tabular-nums text-accent-ink">
+                        {m.cost_multiplier}× 额度
+                      </span>
+                    )}
                   </span>
                 }
                 description={m.description}

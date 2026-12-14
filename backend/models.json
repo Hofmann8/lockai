@@ -1,5 +1,56 @@
 [
   {
+    "id": "opus",
+    "name": "Claude Opus 5.5",
+    "description": "Anthropic 旗舰模型，适合最复杂的任务",
+    "model": "claude-opus-5-5",
+    "api_base": "${OPUS_API_BASE_URL}",
+    "api_key": "${OPUS_API_KEY}",
+    "provider": "anthropic",
+    "transport": "anthropic-messages",
+    "anthropic_betas": [
+      "thinking-binding-controls-2026-08-01",
+      "server-side-fallback-2026-07-01"
+    ],
+    "anthropic_extra": {
+      "fallbacks": "default"
+    },
+    "thinking_block_binding": "drop_block",
+    "cache_ttl": "1h",
+    "thinking_mode": "optional",
+    "default_thinking": true,
+    "thinking_levels": {
+      "fast": "low",
+      "standard": "medium",
+      "deep": "high"
+    },
+    "max_tokens": 64000,
+    "billable": true,
+    "min_tier": 2,
+    "available": true,
+    "visible": true,
+    "prompt_id": "opus",
+    "delegate_to": "scooby",
+    "tags": [
+      "联网",
+      "绘图",
+      "修图",
+      "识图",
+      "作曲"
+    ],
+    "billing": {
+      "input": 5,
+      "cached_input": 0.5,
+      "output": 25
+    },
+    "vision": true,
+    "answer_budget": {
+      "fast": 50,
+      "standard": 150,
+      "deep": 300
+    }
+  },
+  {
     "id": "campbell",
     "name": "Campbell 3.0",
     "description": "深度推理与复杂任务处理",
@@ -38,7 +89,12 @@
       "cached_input": 0.1,
       "output": 5
     },
-    "vision": true
+    "vision": true,
+    "answer_budget": {
+      "fast": 10,
+      "standard": 30,
+      "deep": 60
+    }
   },
   {
     "id": "scooby",

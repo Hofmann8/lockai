@@ -25,6 +25,7 @@ import { MenuItem, MenuSeparator, Popover } from '@/components/ui/Popover';
 import { Tooltip } from '@/components/ui/Tooltip';
 import { toast } from '@/components/ui/Toast';
 import { readDropped } from '@/lib/chat/uploads';
+import { takePrefill } from '@/lib/prefill';
 
 gsap.registerPlugin(Flip);
 
@@ -78,6 +79,12 @@ export function ChatView() {
   const title = session?.title || '新对话';
   const empty = messages.length === 0 && !hydrating;
   const turns = useMemo(() => groupTurns(messages), [messages]);
+
+  // 别的站点带进来的一句话（/?q=…）：填进新对话的输入框，不自动发送
+  useEffect(() => {
+    const text = takePrefill();
+    if (text) composerRef.current?.setText(text);
+  }, []);
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i].role === 'assistant') return messages[i].id;
     return null;

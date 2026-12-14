@@ -18,6 +18,8 @@ import uuid
 
 import pytest
 
+from services.storage import StorageService
+
 
 # ------------------------------------------------------------------
 # 夹具：用临时 SQLite 起一个真实 app，并把 Flask / FastAPI 的测试客户端抹平
@@ -54,7 +56,7 @@ class _Client:
             self._c = TestClient(app)
 
     def call(self, method, path, *, json_body=None, content=None, params=None, headers=None, files=None, data=None,
-             anonymous=False):
+             anonymous=False, follow_redirects=True):
         headers = dict(headers or {})
         for source in (params, json_body, data):
             if isinstance(source, dict) and source.get("user_id"):
@@ -73,7 +75,7 @@ class _Client:
                 kwargs["data"] = content
             r = self._c.open(path, **kwargs)
             return _Resp(r.status_code, r.headers, r.get_data())
-        kwargs = {"headers": headers, "params": params}
+        kwargs = {"headers": headers, "params": params, "follow_redirects": follow_redirects}
         if json_body is not None:
             kwargs["json"] = json_body
         elif files is not None:
@@ -112,7 +114,8 @@ def app_module():
     def fake_session_user(cookie):
         if not cookie or cookie == "expired":
             return None
-        return lockauth.AuthUser(id=cookie, name="测试", session_id=f"s-{cookie}")
+        # admin- 开头的是 LockAuth 管理员
+        return lockauth.AuthUser(id=cookie, name="测试", session_id=f"s-{cookie}", is_admin=cookie.startswith("admin-"))
 
     real = lockauth.session_user
     lockauth.session_user = fake_session_user
@@ -149,13 +152,13 @@ def test_models_lists_visible_chat_models(client):
     r = client.get("/api/models")
     assert r.status == 200
     ids = [m["id"] for m in r.json()["models"]]
-    assert ids == ["campbell", "scooby"]
+    assert ids == ["opus", "campbell", "scooby"]
 
 
 def test_user_routes_require_login(client):
     for method, path in (
         ("GET", "/api/usage"), ("GET", "/api/sessions"), ("POST", "/api/sessions"), ("GET", "/api/chat/runs"),
-        ("POST", "/api/chat/stream"), ("POST", "/api/chat"), ("POST", "/api/upload-image"),
+        ("POST", "/api/chat/stream"), ("POST", "/api/chat"), ("POST", "/api/upload-url"), ("POST", "/api/upload-done"),
         ("POST", "/api/settings/watermark"), ("POST", "/api/chat/suggestions"),
     ):
         r = client.call(method, path, json_body={"message": "嗨"}, anonymous=True)
@@ -398,50 +401,142 @@ def test_user_images_empty(client):
     assert client.get(f"/api/users/{_uid()}/images").status == 403
 
 
-def test_upload_image_validation(client):
-    empty = client.post("/api/upload-image", json_body={})
-    assert empty.status == 400
-    bad = client.post("/api/upload-image", json_body={"image": "not-a-data-url"})
-    assert bad.status == 400
-    assert bad.json()["error"] == "无效的图片数据"
-    svg = client.post("/api/upload-image", json_body={"image": "data:image/svg+xml;base64,PHN2Zz4="})
-    assert svg.status == 400
-    big = "data:image/png;base64," + base64.b64encode(b"x" * (12 * 1024 * 1024 + 1)).decode()
-    assert client.post("/api/upload-image", json_body={"image": big}).status == 413
-
-
-class _FakeStorage:
+class _FakeStorage(StorageService):
+    """真的地址规则（key_of、keys_in、signed_url），假的读写和签名"""
     available = True
     bucket = "b"
     public_url = "https://b.example"
+    sandbox_endpoint = ""
 
     def __init__(self):
-        self.keys = []
-        self._client = types.SimpleNamespace(upload_fileobj=lambda _f, _b, key, ExtraArgs=None: self.keys.append(key))
+        self.objects = {}
+        self.signed = []
+        self.deleted = []
+
+    def sign_key(self, key, process=None, internal=False):
+        return f"https://oss.example/{key}?signed=1" + (f"&x-oss-process={process}" if process else "")
+
+    def presign(self, method, key, expires=900, content_type=None):
+        self.signed.append((method, key, content_type))
+        return f"https://b.example/{key}?signature=x"
+
+    def head(self, key):
+        return self.objects.get(key)
+
+    def delete_object(self, key):
+        self.deleted.append(key)
+        self.objects.pop(key, None)
+        return True
 
 
-def test_upload_file_keeps_folder_path(client, app_module, monkeypatch):
+def test_upload_url_validation(client, app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "storage_service", _FakeStorage())
+    assert client.post("/api/upload-url", json_body={}).status == 400
+    assert client.post("/api/upload-url", json_body={"kind": "zip", "size": 1}).status == 400
+    assert client.post("/api/upload-url", json_body={"kind": "file", "name": "a.pdf"}).status == 400
+    svg = client.post("/api/upload-url", json_body={"kind": "image", "mime": "image/svg+xml", "size": 10})
+    assert svg.status == 400
+    big = client.post("/api/upload-url", json_body={"kind": "image", "mime": "image/png", "size": 12 * 1024 * 1024 + 1})
+    assert big.status == 413
+    huge = client.post("/api/upload-url", json_body={"kind": "file", "name": "a.mp4", "size": 100 * 1024 * 1024 + 1})
+    assert huge.status == 413
+
+
+def test_direct_upload_file_keeps_folder_path(client, app_module, monkeypatch):
     storage = _FakeStorage()
     monkeypatch.setattr(app_module, "storage_service", storage)
-    r = client.post(
-        "/api/upload-file",
-        files={"file": ("a.jpg", b"jpg")},
-        data={"user_id": "u1", "session_id": "s1", "path": "../活动照片/day1/a.jpg"},
-    )
+    r = client.post("/api/upload-url", json_body={
+        "kind": "file", "name": "a.jpg", "size": 3, "mime": "image/jpeg", "session_id": "s1", "path": "../活动照片/day1/a.jpg",
+    })
     assert r.status == 200
-    body = r.json()
-    assert body["name"] == "a.jpg" and body["path"] == "活动照片/day1/a.jpg"
-    assert storage.keys[0].endswith("/活动照片/day1/a.jpg") and ".." not in storage.keys[0]
+    ticket = r.json()
+    key = ticket["key"]
+    assert key.startswith("users/") and "/sessions/s1/uploads/" in key
+    assert key.endswith("/活动照片/day1/a.jpg") and ".." not in key
+    assert ticket["content_type"] == "image/jpeg" and storage.signed[-1] == ("PUT", key, "image/jpeg")
 
-    plain = client.post("/api/upload-file", files={"file": ("b.pdf", b"pdf")}).json()
-    assert "path" not in plain
+    # 还没传上去
+    assert client.post("/api/upload-done", json_body={"key": key}).status == 409
+    storage.objects[key] = (3, "image/jpeg")
+    body = client.post("/api/upload-done", json_body={"key": key}).json()
+    assert body["name"] == "a.jpg" and body["path"] == "活动照片/day1/a.jpg" and body["size"] == 3
+    assert body["url"].startswith("https://b.example/users/") and "%E6%B4%BB" in body["url"]
+
+    plain = client.post("/api/upload-url", json_body={"kind": "file", "name": "b.pdf", "size": 3}).json()
+    assert "/sessions/unsorted/uploads/" in plain["key"]
+    storage.objects[plain["key"]] = (3, "application/pdf")
+    assert "path" not in client.post("/api/upload-done", json_body={"key": plain["key"]}).json()
+
+
+def test_direct_upload_rejects_foreign_and_oversized(client, app_module, monkeypatch):
+    storage = _FakeStorage()
+    monkeypatch.setattr(app_module, "storage_service", storage)
+    ticket = client.post("/api/upload-url", json_body={"kind": "file", "name": "a.bin", "size": 3, "session_id": "a/b"}).json()
+    key = ticket["key"]
+    assert "/sessions/unsorted/" in key  # 不合规的会话号不进路径
+    uid = key.split("/")[1]
+    other = key.replace(f"users/{uid}/", "users/someone-else/", 1)
+    storage.objects[other] = (3, "")
+    assert client.post("/api/upload-done", json_body={"key": other}).status == 400
+    assert client.post("/api/upload-done", json_body={"key": f"users/{uid}/../x"}).status == 400
+    assert client.post("/api/upload-done", json_body={"key": f"users/{uid}/secrets.txt"}).status == 400
+
+    # 签名管不住大小：传上来的超限就作废
+    storage.objects[key] = (100 * 1024 * 1024 + 1, "")
+    r = client.post("/api/upload-done", json_body={"key": key})
+    assert r.status == 413 and storage.deleted == [key]
+
+
+def test_direct_upload_image(client, app_module, monkeypatch):
+    storage = _FakeStorage()
+    monkeypatch.setattr(app_module, "storage_service", storage)
+    ticket = client.post("/api/upload-url", json_body={"kind": "image", "mime": "image/webp", "size": 5, "session_id": "s9"}).json()
+    assert "/sessions/s9/images/" in ticket["key"] and ticket["key"].endswith(".webp")
+    storage.objects[ticket["key"]] = (5, "image/webp")
+    done = client.post("/api/upload-done", json_body={"key": ticket["key"]}).json()
+    assert done == {"url": f"https://b.example/{ticket['key']}"}
+
+
+def test_file_links_need_login_and_ownership(client, app_module, monkeypatch):
+    storage = _FakeStorage()
+    monkeypatch.setattr(app_module, "storage_service", storage)
+    uid = client.post("/api/upload-url", json_body={"kind": "file", "name": "a.pdf", "size": 1}).json()["key"].split("/")[1]
+
+    own = client.get(f"/api/f/users/{uid}/sessions/s/images/a.png?x-oss-process=image/resize,w_40", follow_redirects=False)
+    assert own.status == 302
+    assert own.headers["location"] == f"https://oss.example/users/{uid}/sessions/s/images/a.png?signed=1&x-oss-process=image/resize,w_40"
+    assert "private" in own.headers.get("cache-control", "")
+    assert client.get("/api/f/public/watermark.png", follow_redirects=False).status == 302
+    # 别人的、越界的、没登录的都不给
+    assert client.get("/api/f/users/someone-else/a.png", follow_redirects=False).status == 404
+    assert client.get(f"/api/f/users/{uid}/../x/a.png", follow_redirects=False).status in (404, 400)
+    assert client.call("GET", f"/api/f/users/{uid}/a.png", anonymous=True).status == 401
+
+
+def test_requests_with_other_peoples_files_are_refused(client, app_module, monkeypatch):
+    storage = _FakeStorage()
+    monkeypatch.setattr(app_module, "storage_service", storage)
+    uid = client.post("/api/upload-url", json_body={"kind": "file", "name": "a.pdf", "size": 1}).json()["key"].split("/")[1]
+    sid = client.post("/api/sessions", json_body={"user_id": uid}).json()["id"]
+    theirs = "https://b.example/users/someone-else/sessions/x/images/secret.png"
+    mine = f"https://b.example/users/{uid}/sessions/{sid}/images/mine.png"
+
+    # 历史、正文、工具记录里藏一个别人的地址：整条拒绝（这些地址之后会被签名交给模型）
+    r = client.post("/api/chat/stream", json_body={"message": "看看", "history": [{"role": "user", "content": "x", "images": [theirs]}]})
+    assert r.status == 403
+    assert client.post("/api/chat/stream", json_body={"message": f"![]({theirs})"}).status == 403
+    bad = client.post(f"/api/sessions/{sid}/messages", json_body={"role": "assistant", "content": "ok", "tool_trace": [{"kind": "image_gen", "url": theirs}]})
+    assert bad.status == 403
+    ok = client.post(f"/api/sessions/{sid}/messages", json_body={"role": "user", "content": "看图", "images": [mine, "https://example.com/x.png"]})
+    assert ok.status == 201
 
 
 def test_messages_keep_many_attachments_and_cap_images(client, app_module, monkeypatch):
     monkeypatch.setattr(app_module, "storage_service", _FakeStorage())
-    sid = client.post("/api/sessions", json_body={"user_id": _uid()}).json()["id"]
-    files = [{"name": f"{i}.jpg", "path": f"照片/{i}.jpg", "url": f"https://b.example/u/{i}.jpg", "size": 1} for i in range(150)]
-    images = [f"https://b.example/img{i}.png" for i in range(12)]
+    uid = _uid()
+    sid = client.post("/api/sessions", json_body={"user_id": uid}).json()["id"]
+    files = [{"name": f"{i}.jpg", "path": f"照片/{i}.jpg", "url": f"https://b.example/users/{uid}/u/{i}.jpg", "size": 1} for i in range(150)]
+    images = [f"https://b.example/users/{uid}/img{i}.png" for i in range(12)]
     r = client.post(f"/api/sessions/{sid}/messages", json_body={"role": "user", "content": "挑图", "files": files, "images": images})
     assert r.status == 201
     stored = client.get(f"/api/sessions/{sid}").json()["messages"][0]
@@ -670,3 +765,215 @@ def test_delete_session_keeps_images_shared_with_branches(client, app_module, mo
 
     assert client.delete(f"/api/sessions/{sid}").status == 200
     assert sorted(deleted) == sorted([own, orphan])
+
+
+# ---------------- 管理面板 ----------------
+
+@pytest.fixture()
+def team(monkeypatch):
+    """LockAuth 成员名单：一个管理员（畅用）、两个队员"""
+    from services import quota_admin
+    from models import CampbellQuota
+    from database import db
+
+    admin, member, other = f"admin-{_uid()}", _uid(), _uid()
+    users = [
+        {"id": admin, "name": "管理员", "email": "a@x", "is_admin": True, "is_active": True},
+        {"id": member, "name": "队员", "email": "m@x", "is_admin": False, "is_active": True},
+        {"id": other, "name": "队员二", "email": "o@x", "is_admin": False, "is_active": True},
+    ]
+    monkeypatch.setattr(quota_admin, "_fetch_lockauth_members", lambda: users)
+    db.session.merge(CampbellQuota(user_id=admin, tier=3, window_units=0.0))
+    db.session.commit()
+    return types.SimpleNamespace(admin=admin, member=member, other=other)
+
+
+def test_admin_endpoints_need_an_admin(client, team):
+    for method, path in (("get", "/api/admin/members"), ("put", f"/api/admin/members/{team.member}/tier"),
+                         ("post", f"/api/admin/members/{team.member}/credits")):
+        res = getattr(client, method)(path, json_body={"tier": 2, "credits": 10} if method != "get" else None,
+                                      headers={"Cookie": f"lockai_session={team.member}"})
+        assert res.status == 403, path
+
+
+def test_admin_lists_members_with_tiers(client, team):
+    res = client.get("/api/admin/members", headers={"Cookie": f"lockai_session={team.admin}"})
+    assert res.status == 200
+    data = res.json()
+    by_id = {m["id"]: m for m in data["members"]}
+    assert data["complete"] is True
+    assert by_id[team.admin]["tier"]["name"] == "畅用" and by_id[team.admin]["tier"]["editable"] is False
+    assert by_id[team.member]["tier"]["name"] == "标准" and by_id[team.member]["tier"]["editable"] is True
+    assert [t["level"] for t in data["grantable_tiers"]] == [1, 2]
+
+
+def test_admin_temp_tier_then_end_it(client, team):
+    cookie = {"Cookie": f"lockai_session={team.admin}"}
+    res = client.put(f"/api/admin/members/{team.member}/tier", json_body={"tier": 2, "until": "2099-01-01"}, headers=cookie)
+    assert res.status == 400 and "两年" in res.json()["error"]
+    from datetime import date, timedelta
+    until = (date.today() + timedelta(days=7)).isoformat()
+    res = client.put(f"/api/admin/members/{team.member}/tier", json_body={"tier": 2, "until": until}, headers=cookie)
+    assert res.status == 200
+    detail = res.json()
+    assert detail["tier"]["name"] == "加量" and detail["tier"]["until"] and detail["tier"]["base"]["name"] == "标准"
+    assert detail["events"][0]["summary"].startswith("临时「加量」至 ")
+    # 队员自己看到的也是加量
+    usage = client.get("/api/usage", headers={"Cookie": f"lockai_session={team.member}"}).json()
+    assert usage["tier"]["weekly"] == 1000 and usage["tier"]["until"]
+    res = client.delete(f"/api/admin/members/{team.member}/temp-tier", headers=cookie)
+    assert res.status == 200 and res.json()["tier"]["name"] == "标准"
+    assert res.json()["events"][0]["summary"] == "提前结束临时「加量」"
+
+
+def test_admin_cannot_grant_or_touch_unlimited(client, team):
+    cookie = {"Cookie": f"lockai_session={team.admin}"}
+    res = client.put(f"/api/admin/members/{team.member}/tier", json_body={"tier": 3}, headers=cookie)
+    assert res.status == 400
+    res = client.put(f"/api/admin/members/{team.admin}/tier", json_body={"tier": 1}, headers=cookie)
+    assert res.status == 400
+    res = client.put(f"/api/admin/members/nobody-{_uid()}/tier", json_body={"tier": 2}, headers=cookie)
+    assert res.status == 404
+
+
+def test_admin_long_term_tier(client, team):
+    cookie = {"Cookie": f"lockai_session={team.admin}"}
+    res = client.put(f"/api/admin/members/{team.other}/tier", json_body={"tier": 2}, headers=cookie)
+    assert res.status == 200 and res.json()["tier"]["name"] == "加量" and res.json()["tier"]["until"] is None
+    assert res.json()["events"][0]["summary"] == "长期档位改为「加量」"
+    res = client.put(f"/api/admin/members/{team.other}/tier", json_body={"tier": 2}, headers=cookie)
+    assert res.status == 400
+
+
+def test_admin_grants_and_revokes_credits(client, team):
+    cookie = {"Cookie": f"lockai_session={team.admin}"}
+    res = client.post(f"/api/admin/members/{team.member}/credits", json_body={"credits": 0}, headers=cookie)
+    assert res.status == 400
+    res = client.post(f"/api/admin/members/{team.member}/credits",
+                      json_body={"credits": 300, "note": "演出周"}, headers=cookie)
+    assert res.status == 200
+    detail = res.json()
+    assert detail["extra"] == 300
+    grant = detail["grants"][0]
+    assert grant["status"] == "active" and grant["expires_at"] is None and grant["granted_by"] == "测试"
+    assert detail["events"][0]["summary"] == "发放 300 credits，长期有效（演出周）"
+    usage = client.get("/api/usage", headers={"Cookie": f"lockai_session={team.member}"}).json()
+    assert usage["extra"]["balance"] == 300
+    # 别人名下的这笔不能从别的成员地址收回
+    res = client.delete(f"/api/admin/members/{team.other}/credits/{grant['id']}", headers=cookie)
+    assert res.status == 404
+    res = client.delete(f"/api/admin/members/{team.member}/credits/{grant['id']}", headers=cookie)
+    assert res.status == 200
+    detail = res.json()
+    assert detail["extra"] == 0 and detail["grants"][0]["status"] == "revoked"
+    assert detail["events"][0]["summary"] == "收回 300 credits（剩余 300 作废）"
+
+
+# ---------------- Opus 只对加量开放 ----------------
+
+def test_models_mark_opus_locked_by_tier(client, team):
+    from models import CampbellQuota
+    from database import db
+
+    db.session.merge(CampbellQuota(user_id=team.other, tier=2, window_units=0.0))
+    db.session.commit()
+
+    def opus_for(cookie=None):
+        res = client.get("/api/models", headers={"Cookie": f"lockai_session={cookie}"} if cookie else None,
+                         anonymous=cookie is None)
+        return next(m for m in res.json()["models"] if m["id"] == "opus")
+
+    assert opus_for(team.member)["locked"] is True and opus_for(team.member)["locked_note"] == "加量档位可用"
+    assert opus_for(team.other)["locked"] is False
+    assert opus_for(team.admin)["locked"] is False  # 畅用也能用
+    assert opus_for()["locked"] is True
+    # Campbell 不受影响
+    campbell = next(m for m in client.get("/api/models", headers={"Cookie": f"lockai_session={team.member}"})
+                    .json()["models"] if m["id"] == "campbell")
+    assert campbell["locked"] is False
+
+
+def test_locked_model_is_refused_before_calling_upstream(app_module, team, monkeypatch):
+    service = app_module.ai_service
+
+    def boom(*args, **kwargs):
+        raise AssertionError("不该请求上游")
+
+    monkeypatch.setattr(service.llm, "stream_chat_completion", boom)
+    events = list(service.chat_stream("你好", model_id="opus", user_id=team.member))
+    assert events[-1]["type"] == "error" and events[-1]["code"] == "model_locked"
+    assert "加量" in events[-1]["message"]
+    # 临时加量也算
+    from datetime import datetime, timedelta
+    service.usage.set_temp_tier(team.member, 2, datetime.utcnow() + timedelta(days=1))
+    assert service.model_locked(service.llm.get_model_config("opus"), team.member) is False
+
+
+# ---------------- 派活：能派活的模型带 delegate 工具和分工说明 ----------------
+
+def test_delegating_models_get_the_tool_and_the_division_of_work(app_module, monkeypatch):
+    from services.tool_contracts import DELEGATE_INSTRUCTION
+
+    service = app_module.ai_service
+    calls = []
+
+    def fake_stream(messages, model=None, *, tools=None, **kwargs):
+        calls.append({"tools": [t["function"]["name"] for t in tools or []], "system": messages[0]["content"]})
+        yield {"type": "delta", "delta": {"content": "好"}, "finish_reason": "stop"}
+
+    monkeypatch.setattr(service.llm, "stream_chat_completion", fake_stream)
+    monkeypatch.setattr(service, "_sandbox_ready", lambda: True)
+    list(service.chat_stream("做个表", model_id="campbell", user_id=f"u-{_uid()}"))
+    list(service.chat_stream("做个表", model_id="scooby", user_id=f"u-{_uid()}"))
+    campbell, scooby = calls
+    assert "delegate" in campbell["tools"] and DELEGATE_INSTRUCTION in campbell["system"]
+    # 执行助手自己不派活
+    assert "delegate" not in scooby["tools"] and DELEGATE_INSTRUCTION not in scooby["system"]
+    # 分工按「做得好坏靠不靠水平」，不按活多活少
+    assert "靠不靠水平" in DELEGATE_INSTRUCTION and "反复调试的活交给" not in DELEGATE_INSTRUCTION
+
+
+def test_models_report_cost_multiplier(client):
+    models = {m["id"]: m for m in client.get("/api/models").json()["models"]}
+    assert (models["opus"]["cost_multiplier"], models["campbell"]["cost_multiplier"], models["scooby"]["cost_multiplier"]) == (5, 1, 0)
+    assert all("can_delegate" not in m for m in models.values())
+
+
+def test_old_clients_sending_ultra_are_not_rejected(client, app_module, monkeypatch):
+    seen = {}
+
+    def fake_chat_stream(*args, **kwargs):
+        seen.update(kwargs)
+        yield {"type": "message_start", "message_id": "m"}
+
+    monkeypatch.setattr(app_module.ai_service, "chat_stream", fake_chat_stream)
+    response = client.post("/api/chat/stream", json_body={"message": "嗨", "ultra": True})
+    assert response.status == 200 and "ultra" not in seen
+
+
+# ---------------- 系统提示词不随消息变：前缀缓存才能跨消息命中 ----------------
+
+def test_system_prompt_is_stable_and_turn_context_goes_last(app_module, monkeypatch):
+    import re
+    service = app_module.ai_service
+    monkeypatch.setattr(service.image, "build_asset_catalog_message", lambda *a, **k: "会话资源清单：assetId=img-1")
+    messages = service._build_messages(message="今天跳什么", history=[{"role": "user", "content": "早"},
+                                                                    {"role": "assistant", "content": "早上好"}],
+                                       model_id="opus", session_id=None, images=[], current_user_message_id=None)
+    system = messages[0]["content"]
+    assert "现在是北京时间" not in system and not re.search(r"\d{2}:\d{2}（北京时间）", system), "系统提示词里不能有精确时间"
+    assert "assetId=img-1" not in system and "今天是" in system
+    tail = messages[-1]
+    assert tail["role"] == "system" and tail["_volatile"] is True
+    assert re.search(r"现在是北京时间 \d{2}:\d{2}", tail["content"]) and "assetId=img-1" in tail["content"]
+    assert messages[-2] == {"role": "user", "content": "今天跳什么"}
+    # 隔一分钟再建一次，系统提示词不变
+    again = service._build_messages(message="再问", history=[], model_id="opus", session_id=None, images=[],
+                                    current_user_message_id=None)
+    assert again[0]["content"] == system
+    # 交付格式不按人设置：系统提示词写死默认（Word + PDF、可编辑 PPTX），每轮附带的只有时间和图片清单
+    monkeypatch.setattr(service, "_sandbox_ready", lambda: True)
+    report = service._build_messages(message="写份报告", history=[], model_id="opus", session_id=None, images=[],
+                                     current_user_message_id=None)
+    assert "做成 Word 交付" in report[0]["content"] and "交付偏好" not in report[0]["content"]
+    assert "LaTeX" not in report[-1]["content"] and "pptxgenjs" not in report[-1]["content"]

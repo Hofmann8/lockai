@@ -16,5 +16,14 @@
     "icon": "calendar",
     "prompt": "可以查看和安排团队的排练和活动日程 LockPlan。",
     "drafts": {"apply": "plan_apply", "discard": "plan_discard", "argument": "changeset_id"}
+  },
+  {
+    "name": "LockMusic",
+    "url": "https://music.funk-and.love/api/mcp",
+    "url_env": "LOCKMUSIC_MCP_URL",
+    "audience": "lockmusic",
+    "icon": "music",
+    "prompt": "可以查看和管理团队的曲库、歌单和节目编排 LockMusic。",
+    "drafts": {"apply": "music_apply", "discard": "music_discard", "argument": "changeset_id"}
   }
 ]

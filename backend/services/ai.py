@@ -28,7 +28,8 @@ from models import (
 )
 
 from .image import ImageService
-from .llm import LLMService
+from .llm import LLMService, is_anthropic_messages, thinking_level
+from .usage import cost_multiplier
 from .music import (
     ACTION_TASKS,
     EDIT_ACTIONS,
@@ -49,7 +50,12 @@ from .music import (
     notes_to_midi,
     stem_label,
 )
-from .prompts import current_time_context, get_identity_reminder, get_system_prompt
+from .prompts import (
+    current_date_context,
+    current_time_note,
+    get_identity_reminder,
+    get_system_prompt,
+)
 from .runs import MAX_PER_USER as MAX_RUNS_PER_USER, MAX_SECONDS as MAX_RUN_SECONDS
 from .sandbox import INPUTS_DIR, SandboxService, input_relpath, safe_filename
 from .search import SearchService, engine_label, normalize_search_args
@@ -85,7 +91,6 @@ from .tool_contracts import (
     SANDBOX_INSTRUCTION,
     WORKER_INSTRUCTION,
     WORKER_TOOLS,
-    delivery_preference,
 )
 from .title import TitleService
 
@@ -111,6 +116,23 @@ WRAP_UP_NUDGE = (
     "先把已经做好的成品整理交付（该打包的打包、该写说明的写说明），"
     "再用几句话告诉用户哪些做完了、哪些还没做；没做完的部分用户回一句「继续」就能接着做。"
 )
+# 计费模型按额度收尾：用最近几轮的平均花费估算剩下的额度还够几轮。
+# 够 QUOTA_WRAP_ROUNDS 轮时提醒收尾；只够一轮时这一轮不给工具，直接写回复（最多比额度多花这一轮，换来用户一定收到回答）
+QUOTA_WRAP_ROUNDS = 3
+QUOTA_AVERAGE_OVER = 3
+QUOTA_FINAL_NUDGE = (
+    "这条回答能用的额度快用完了，这是最后一次回复。现在不要再调用工具，用已有的结果直接回答用户："
+    "说清哪些做完了（已经交付的文件）、哪些还没做；没做完的部分之后回一句「继续」就能接着做。"
+)
+# 每条回答的预算（计费模型）：按档位的软预算告诉模型（models.json 的 answer_budget），每轮报一次用了多少；
+# 单条回答最多花本周额度的 ANSWER_SHARE_OF_WEEK，也不超过剩余额度。模型看得到预算，才会按预算定做多大、查多深
+ANSWER_SHARE_OF_WEEK = 0.3
+BUDGET_START_NOTE = (
+    "这条回答的预算约 {budget:g} credits。每次调用模型都按用量扣，思考和写出来的字都算。"
+    "照这个规模安排：先做出能交付的版本，预算紧就把范围收小，在回复里说明还能怎么扩展；不要在一处细节上反复打磨。"
+)
+BUDGET_STATUS_NOTE = "预算：这条回答已用 {spent:g} / {budget:g} credits{tail}。"
+CAP_STOP_NOTE = "\n\n> 这条回答用到了单条回答的额度上限（本周额度的 30%），先停在这里，做到一半的进度都保存了。发一句「继续」就能接着做。"
 # 输出被上游截断（finish_reason=length）时的补救：只想没写就关掉思考重来；写了一半就接着写
 MAX_CONTINUATIONS = 3
 CONTINUE_NUDGE = "（输出在上面断开了。紧接着断开处继续写完，不要重复已经写过的内容，不要加开场白或说明。）"
@@ -139,7 +161,7 @@ STOP_NOTES = {
 }
 # 中途出错（额度用完、上游报错）：做到一半的照样存下来，不然重试之前就什么都没了
 FAIL_NOTES = {
-    "quota": "\n\n> 额度用完了，这条先停在这里，已经做好的部分都保存了。额度恢复后发一句「继续」就能接着做。",
+    "quota": "\n\n> 额度用完了，这条先停在这里，做到一半的进度都保存了。额度恢复后发一句「继续」就能接着做。",
     "error": "\n\n> 回答中途出错（{message}），已经做好的部分都保存了。发一句「继续」就能接着做。",
 }
 
@@ -167,6 +189,7 @@ class AIService:
     def __init__(self):
         self.llm = LLMService()
         self.storage = StorageService()
+        self.llm.url_signer = self.storage.signed_url
         self.search = SearchService(self.llm)
         self.image = ImageService(self.llm, self.storage)
         self.title = TitleService(self.llm)
@@ -187,6 +210,11 @@ class AIService:
         # 较早的轮次会压缩（services/context.py），快到上限前提醒模型收尾，兜底的是单条回答的时间上限（runs.py）和额度
         self.max_tool_rounds = max(1, int(self._safe_env("CHAT_TOOL_MAX_ROUNDS", "80")))
 
+    def _external_url(self, url: str) -> str:
+        """交给中转站自己去取的地址：私有桶的文件换成限时地址，别的原样"""
+        storage = getattr(self, "storage", None)
+        return storage.signed_url(url) if storage else url
+
     def available_models(self) -> list[dict[str, Any]]:
         result = []
         for cfg in self.llm.get_chat_models():
@@ -200,8 +228,31 @@ class AIService:
                 "default_thinking": cfg.get("default_thinking", False),
                 "tags": cfg.get("tags", []),
                 "supports_reasoning_effort": cfg.get("thinking_mode", "never") != "never",
+                "min_tier": self.min_tier(cfg),
+                # 相对 Campbell 的计费倍数（免费模型为 0）
+                "cost_multiplier": cost_multiplier(cfg) if cfg.get("billable") else 0,
             })
         return result
+
+    @staticmethod
+    def min_tier(cfg: dict[str, Any]) -> int:
+        """用这个模型至少要哪个档位（models.json 的 min_tier；临时档位也算）"""
+        try:
+            return max(1, int(cfg.get("min_tier") or 1))
+        except (TypeError, ValueError):
+            return 1
+
+    def model_locked(self, cfg: dict[str, Any], user_id: str | None) -> bool:
+        need = self.min_tier(cfg)
+        return need > 1 and (not user_id or self.usage.get_tier(user_id)["level"] < need)
+
+    def _model_cfg(self, model_id: str) -> dict[str, Any]:
+        lookup = getattr(self.llm, "get_model_config", None)
+        return lookup(model_id) if lookup else {}
+
+    def chat_cost(self, cfg: dict[str, Any]) -> float:
+        """发请求前预检的最小开销：一轮的中位值，按这个模型的计费倍数放大"""
+        return self.usage.CHAT_COST * cost_multiplier(cfg)
 
     def get_default_model_id(self) -> str:
         return self.llm.get_default_chat_model_id()
@@ -227,7 +278,6 @@ class AIService:
         reasoning_effort: str | None = None,
         current_message_id: str | None = None,
         files: list | None = None,
-        delivery: str | None = None,
         control: Any = None,
         auth: Any = None,
         action: dict | None = None,
@@ -253,8 +303,15 @@ class AIService:
 
         billable = self._is_billable_chat(cfg)
 
+        if self.model_locked(cfg, user_id):
+            need = self.usage.tier_name(self.min_tier(cfg))
+            yield {"type": "message_start", "message_id": assistant_message_id}
+            yield {"type": "error", "code": "model_locked",
+                   "message": f"{cfg.get('name') or runtime_model_id} 需要「{need}」档位，可以换个模型继续。"}
+            return
+
         if billable and user_id:
-            ok, scope, quota_msg = self.usage.check(user_id, self.usage.CHAT_COST)
+            ok, scope, quota_msg = self.usage.check(user_id, self.chat_cost(cfg))
             if not ok:
                 yield {"type": "message_start", "message_id": assistant_message_id}
                 yield {"type": "error", "code": f"quota_{scope}", "message": quota_msg}
@@ -264,15 +321,16 @@ class AIService:
 
         content_parts: list[str] = []
         tool_trace: list[dict[str, Any]] = []
-        # 外接服务的工具按这个用户的令牌拉（有缓存），这一轮并进工具列表
+        # 外接服务的工具按这个用户的令牌拉（有缓存）；每个服务只并进一个入口工具，参数说明用到时再查
         catalog = self._connector_catalog(auth)
-        chat_tools = self.tools + [tool.function() for _, tools in catalog for tool in tools]
+        chat_tools = self.tools + [connector.gateway(tools) for connector, tools in catalog]
         # 这一轮回答里跨工具调用共享的东西：沙箱连接、当前附件、等着给模型看的图片
         turn: dict[str, Any] = {
             "session": session, "files": files or [], "images": images or [], "sandbox": None, "pending_images": [],
             "control": control, "auth": auth,
             # 派活（delegate）用：执行助手是哪个模型、用户原话、回答正文（执行助手的步骤标记要插进来）
-            "delegate_to": self._delegate_target(cfg), "user_message": message, "content_parts": content_parts,
+            "delegate_to": self._delegate_target(cfg),
+            "user_message": message, "content_parts": content_parts,
         }
         # 思考：上游给的思考文字（有的只给小标题）照旧落库；界面只显示思考用时和 token 数
         reasoning_state: dict[str, Any] = {"parts": [], "started": None, "ended": None, "seconds": 0.0, "tokens": 0}
@@ -284,7 +342,6 @@ class AIService:
             images=images or [],
             current_user_message_id=current_message_id,
             files=files or [],
-            delivery=delivery,
             extra_system=self._connector_prompt(catalog),
         )
         llm_messages = self._preprocess_vision_if_blind(llm_messages, cfg)
@@ -367,6 +424,7 @@ class AIService:
                 reasoning="".join(reasoning_state["parts"]),
                 reasoning_seconds=self._reasoning_seconds(reasoning_state),
                 reasoning_tokens=reasoning_state.get("tokens") or None,
+                credits=reasoning_state.get("credits"),
             )
 
             end: dict[str, Any] = {"type": "message_end", "message_id": assistant_message_id}
@@ -451,7 +509,7 @@ class AIService:
         parent_parts: list[str] = turn.get("content_parts") if isinstance(turn.get("content_parts"), list) else []
         worker_parts: list[str] = []
         messages = [
-            {"role": "system", "content": f"{WORKER_INSTRUCTION}\n\n{current_time_context()}\n\n{SANDBOX_INSTRUCTION}"},
+            {"role": "system", "content": f"{WORKER_INSTRUCTION}\n\n{current_date_context()}\n\n{SANDBOX_INSTRUCTION}"},
             {"role": "user", "content": f"{task}\n\n---\n用户的原话（仅供参考，以上面的任务说明为准）：\n{turn.get('user_message') or ''}"},
         ]
         first_step = len(tool_trace)
@@ -532,9 +590,55 @@ class AIService:
         except (TypeError, ValueError):
             return self.max_tool_rounds
 
+    def _available(self, user_id: str | None) -> float | None:
+        """这个人现在还能花多少 credits；查不到返回 None"""
+        available = getattr(self.usage, "available", None)
+        if not user_id or not callable(available):
+            return None
+        try:
+            return float(available(user_id))
+        except Exception as exc:
+            print(f"[Usage] 查询剩余额度失败: {type(exc).__name__}: {exc}")
+            return None
+
+    def _rounds_for(self, left: float, model_cfg: dict[str, Any], costs: list[float]) -> int | None:
+        """left 这么多 credits 大约还够几轮：按最近几轮的平均花费估算（不低于一轮的预检下限）。还没花过返回 None"""
+        if not costs:
+            return None
+        recent = costs[-QUOTA_AVERAGE_OVER:]
+        per_round = max(self.chat_cost(model_cfg), sum(recent) / len(recent))
+        return int(max(0.0, left) // per_round)
+
+    def _answer_budget(
+        self, user_id: str | None, model_cfg: dict[str, Any], effective_thinking: bool, reasoning_effort: str | None,
+    ) -> dict[str, float] | None:
+        """这条回答的预算：soft 是按档位告诉模型的目标，cap 是单条回答最多能花的（本周额度的一定比例）。
+        都还要再和剩余额度取小（每轮现查）。查不到周额度返回 None"""
+        weekly_limit = getattr(self.usage, "weekly_limit", None)
+        if not user_id or not callable(weekly_limit):
+            return None
+        try:
+            cap = float(weekly_limit(user_id)) * ANSWER_SHARE_OF_WEEK
+        except Exception as exc:
+            print(f"[Usage] 查询周额度失败: {type(exc).__name__}: {exc}")
+            return None
+        level = thinking_level(effective_thinking, reasoning_effort)
+        soft = (model_cfg.get("answer_budget") or {}).get(level)
+        try:
+            soft = min(float(soft), cap) if soft else cap
+        except (TypeError, ValueError):
+            soft = cap
+        return {"soft": soft, "cap": cap}
+
     @staticmethod
-    def _budget_running_out(turn: dict[str, Any] | None, *, rounds_left: int) -> str:
-        """轮数或时间快用完时返回提醒里的说法（"操作次数（还剩 5 次）"），还够就返回空"""
+    def _budget_running_out(
+        turn: dict[str, Any] | None, *, rounds_left: int, quota_rounds: int | None = None, budget_rounds: int | None = None,
+    ) -> str:
+        """轮数、额度、预算或时间快用完时返回提醒里的说法（"操作次数（还剩 5 次）"），还够就返回空"""
+        if quota_rounds is not None and quota_rounds <= QUOTA_WRAP_ROUNDS:
+            return f"额度（大约还够 {max(1, quota_rounds)} 次操作）"
+        if budget_rounds is not None and budget_rounds <= QUOTA_WRAP_ROUNDS:
+            return f"预算（大约还够 {max(1, budget_rounds)} 次操作）"
         if rounds_left <= WRAP_UP_ROUNDS:
             return f"操作次数（还剩 {rounds_left} 次）"
         started = getattr((turn or {}).get("control"), "started_at", None)
@@ -654,6 +758,7 @@ class AIService:
             reasoning_seconds=self._reasoning_seconds(reasoning_state),
             reasoning_tokens=reasoning_state.get("tokens") or None,
             stopped=stopped,
+            credits=reasoning_state.get("credits"),
         )
 
     @staticmethod
@@ -692,13 +797,14 @@ class AIService:
 
     def _should_stream_chat(self, cfg: dict[str, Any]) -> bool:
         transport = str(cfg.get("transport") or cfg.get("provider") or "").strip().lower()
-        if transport.startswith("anthropic"):
+        if transport.startswith("anthropic") and not is_anthropic_messages(cfg):
             return False
         return True
 
     def _record_chat_usage(
         self, user_id: str, raw_usage: dict[str, Any] | None, model_id: str, own_prompt: int | None = None,
-    ) -> None:
+    ) -> float:
+        """记账，返回这一轮扣了多少 credits（记账失败返回 0）"""
         try:
             cfg = self.llm.get_model_config(model_id)
             # 中转站塞进来的 instructions 不算用户的
@@ -707,8 +813,10 @@ class AIService:
             injected = (billed or {}).get("injected_tokens") if isinstance(billed, dict) else None
             note = f"，扣除中转注入 {injected}" if injected else ""
             print(f"[Usage] chat {model_id} 扣 {spent:g} credits{note} (usage={raw_usage})")
+            return float(spent or 0)
         except Exception as exc:
             print(f"[Usage] record_chat_call failed: {type(exc).__name__}: {exc}")
+            return 0.0
 
     def _record_image_usage(self, user_id: str, raw_usage: dict[str, Any] | None) -> None:
         try:
@@ -750,9 +858,21 @@ class AIService:
         round_thinking = effective_thinking
         max_rounds = max_rounds or self._max_rounds(model_id)
         # 收尾提醒只给在动手干活（调过工具）的回答
-        used_tools = wrap_up_sent = False
+        used_tools = wrap_up_sent = quota_final = capped = False
+        # 这条回答每一轮扣的 credits，用来估算剩下的额度还够几轮
+        round_costs: list[float] = []
         # 这条回答自己产生的消息从这里开始；较早的工具轮次攒够一批就压缩（services/context.py）
         turn_start = compacted = len(llm_messages)
+        model_cfg = self._model_cfg(model_id)
+        # 计费模型给这条回答定预算，开头告诉模型（只往后追加，前缀不变）
+        budget = self._answer_budget(user_id, model_cfg, effective_thinking, reasoning_effort) if billable else None
+        if budget and tools:
+            available = self._available(user_id)
+            if available is not None:
+                budget["soft"] = min(budget["soft"], available)
+            llm_messages.append({"role": "system", "content": BUDGET_START_NOTE.format(budget=round(budget["soft"]))})
+        # 中转注入的扣除按 OpenAI 的分词估算，Messages API 的分词不同，不扣
+        strip_relay = not is_anthropic_messages(model_cfg)
         for _round in range(max_rounds):
             if self._stopped(turn):
                 return STOPPED
@@ -762,34 +882,66 @@ class AIService:
                     self._take_notes(turn), llm_messages=llm_messages, tool_trace=tool_trace,
                     content_parts=content_parts, assistant_message_id=assistant_message_id,
                 )
-            if used_tools and not wrap_up_sent:
-                budget = self._budget_running_out(turn, rounds_left=max_rounds - _round - 1)
+            # 额度和预算还够几轮：硬上限是剩余额度和单条回答上限里小的那个，软的是告诉模型的预算
+            quota_rounds = budget_rounds = None
+            if billable and used_tools and not quota_final:
+                spent = sum(round_costs)
+                available = self._available(user_id)
+                if available is not None:
+                    hard_left = available
+                    if budget:
+                        capped = budget["cap"] - spent < available
+                        hard_left = min(available, budget["cap"] - spent)
+                    quota_rounds = self._rounds_for(hard_left, model_cfg, round_costs)
                 if budget:
-                    llm_messages.append({"role": "system", "content": WRAP_UP_NUDGE.format(budget=budget)})
+                    budget_rounds = self._rounds_for(budget["soft"] - spent, model_cfg, round_costs)
+                    tail = ("，已经超出预算" if spent > budget["soft"]
+                            else f"，照最近的用量大约还够 {budget_rounds} 次操作" if budget_rounds is not None else "")
+                    llm_messages.append({"role": "system", "content": BUDGET_STATUS_NOTE.format(
+                        spent=round(spent), budget=round(budget["soft"]), tail=tail)})
+            last_paid_round = quota_rounds is not None and quota_rounds <= 1
+            if used_tools and not wrap_up_sent and not last_paid_round:
+                running_out = self._budget_running_out(
+                    turn, rounds_left=max_rounds - _round - 1, quota_rounds=quota_rounds, budget_rounds=budget_rounds,
+                )
+                if running_out:
+                    llm_messages.append({"role": "system", "content": WRAP_UP_NUDGE.format(budget=running_out)})
                     wrap_up_sent = True
             before = compacted
             compacted = compact_turn(llm_messages, turn_start, compacted)
             if compacted != before:
                 print(f"[Chat] 第 {_round + 1} 轮压缩较早的工具记录，上下文约 {count_prompt(llm_messages, tools)} token")
+
+            # 额度（或单条回答的上限）只够这一轮：提示模型不再调工具，直接写回复
+            if last_paid_round:
+                quota_final = True
+                llm_messages.append({"role": "system", "content": QUOTA_FINAL_NUDGE})
+                print(f"[Chat] 第 {_round + 1} 轮{'到了单条回答的上限' if capped else '额度'}只够这一轮，直接回答")
             if _round > 0 and billable and user_id:
-                ok, scope, quota_msg = self.usage.check(user_id, self.usage.CHAT_COST)
+                # 收尾那一轮只要额度还没花光就放行
+                ok, scope, quota_msg = self.usage.check(user_id, 0.01 if quota_final else self.chat_cost(model_cfg))
                 if not ok:
                     yield {"type": "error", "code": f"quota_{scope}", "message": quota_msg}
                     return False
 
             round_content = ""
+            # Messages API 这一轮的完整内容块（含思考块），下一轮原样发回
+            round_blocks: list[dict[str, Any]] | None = None
             parsed_calls = []
             round_usage: dict[str, Any] | None = None
             tool_call_accumulators: dict[int, dict[str, Any]] = {}
 
-            # 最后一轮不给工具，逼模型用手里已有的结果作答，而不是吐一句"轮数已达上限"
+            # 收尾轮（到了轮数上限，或额度只够这一轮）：靠提示让模型用手里已有的结果直接作答。
+            # 请求照常带工具：工具定义在缓存前缀最前面，拿掉它整段上下文都读不到缓存，收尾这一轮反而最贵。
+            # 模型要是还调工具，不执行，直接结束（见下面）
             final_round = _round == max_rounds - 1
-            if final_round and _round > 0:
+            if final_round and _round > 0 and not quota_final:
                 llm_messages.append({"role": "system", "content": FINAL_ROUND_NUDGE})
-            round_tools = None if final_round and _round > 0 else tools
+            closing_round = quota_final or (final_round and _round > 0)
+            round_tools = tools
             round_start = len(content_parts)
             finish_reason = ""
-            own_prompt = count_prompt(llm_messages, round_tools) if billable and user_id else None
+            own_prompt = count_prompt(llm_messages, round_tools) if billable and user_id and strip_relay else None
             # 这一轮从发出请求到开始出正文 / 调工具，就是模型在想的时间
             round_began = time.monotonic()
             round_output_at: float | None = None
@@ -817,6 +969,9 @@ class AIService:
 
                 if chunk.get("type") == "usage":
                     round_usage = chunk.get("usage")
+                    continue
+                if chunk.get("type") == "anthropic_content":
+                    round_blocks = chunk.get("content")
                     continue
 
                 delta = chunk.get("delta") or {}
@@ -856,7 +1011,10 @@ class AIService:
                         accumulator["arguments"] += fn["arguments"]
 
             if billable and user_id:
-                self._record_chat_usage(user_id, round_usage, model_id, own_prompt)
+                round_costs.append(self._record_chat_usage(user_id, round_usage, model_id, own_prompt))
+                if reasoning_state is not None:
+                    # 这条回答一共扣了多少，存在消息上（之后按档位统计花费分布，定预算用）
+                    reasoning_state["credits"] = round(float(reasoning_state.get("credits") or 0) + round_costs[-1], 2)
 
             round_ended = time.monotonic()
             round_think = self._thinking_seconds(round_began, round_output_at, round_ended, round_usage)
@@ -895,12 +1053,19 @@ class AIService:
                 usage=round_usage,
             )
 
+            if closing_round and parsed_calls:
+                print(f"[Chat] 收尾轮仍要调用工具（{'、'.join(c['name'] for c in parsed_calls)}），不执行，直接结束")
+                note = (CAP_STOP_NOTE if capped else FAIL_NOTES["quota"]) if quota_final else TOOL_LIMIT_FALLBACK
+                content_parts.append(note)
+                yield {"type": "content_delta", "delta": note}
+                return True
+
             if not parsed_calls:
                 if finish_reason == "length" and continuations < MAX_CONTINUATIONS:
                     continuations += 1
                     print(f"[Chat] 输出被截断（{'正文为空' if not round_content else f'已写 {len(round_content)} 字'}），第 {continuations} 次补救")
                     if round_content:
-                        llm_messages.append({"role": "assistant", "content": round_content})
+                        llm_messages.append(self._assistant_turn(round_content, round_blocks))
                         llm_messages.append({"role": "user", "content": CONTINUE_NUDGE})
                     else:
                         # 篇幅全花在思考上：关掉思考，让它直接写
@@ -912,7 +1077,7 @@ class AIService:
                     late = self._take_notes(turn, close=True)
                     if late:
                         if round_content:
-                            llm_messages.append({"role": "assistant", "content": round_content})
+                            llm_messages.append(self._assistant_turn(round_content, round_blocks))
                         yield from self._deliver_notes(
                             late, llm_messages=llm_messages, tool_trace=tool_trace,
                             content_parts=content_parts, assistant_message_id=assistant_message_id,
@@ -932,11 +1097,9 @@ class AIService:
 
             used_tools = True
             preamble = self._take_preamble(round_content, content_parts, round_start)
-            llm_messages.append({
-                "role": "assistant",
-                "content": round_content or None,
-                "tool_calls": self._build_tool_calls_for_history(parsed_calls),
-            })
+            llm_messages.append(self._assistant_turn(
+                round_content or None, round_blocks, tool_calls=self._build_tool_calls_for_history(parsed_calls),
+            ))
 
             for position, call in enumerate(parsed_calls):
                 if self._stopped(turn):
@@ -966,6 +1129,17 @@ class AIService:
         content_parts.append(limit_text)
         yield {"type": "content_delta", "delta": limit_text}
         return True
+
+    @staticmethod
+    def _assistant_turn(content: str | None, blocks: list[dict[str, Any]] | None,
+                        tool_calls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """这一轮的助手消息；Messages API 的内容块（思考块要原样回传）挂在 _anthropic_content 上"""
+        message: dict[str, Any] = {"role": "assistant", "content": content}
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        if blocks:
+            message["_anthropic_content"] = blocks
+        return message
 
     def _chat_with_complete(
         self,
@@ -1003,7 +1177,7 @@ class AIService:
             if self._stopped(turn):
                 return STOPPED
             if _round > 0 and billable and user_id:
-                ok, scope, quota_msg = self.usage.check(user_id, self.usage.CHAT_COST)
+                ok, scope, quota_msg = self.usage.check(user_id, self.chat_cost(self._model_cfg(model_id)))
                 if not ok:
                     yield {"type": "error", "code": f"quota_{scope}", "message": quota_msg}
                     return False
@@ -1169,6 +1343,17 @@ class AIService:
         arguments = call.get("arguments") if isinstance(call.get("arguments"), dict) else {}
         print(f"[Chat] tool_call: {name}({json.dumps(arguments, ensure_ascii=False)[:300]})")
 
+        gateway = self.connectors.by_tool_name(name) if self.connectors else None
+        if gateway:
+            return (yield from self._run_gateway(
+                gateway, arguments,
+                tool_trace=tool_trace,
+                assistant_message_id=assistant_message_id,
+                turn=turn if turn is not None else {},
+                confirmed=bool(call.get("confirmed")),
+            ))
+
+        # 直接用操作名调用的（旧对话里的写法）也照样转发
         remote = self.connectors.lookup(name) if self.connectors else None
         if remote:
             return (yield from self._run_connector(
@@ -1544,6 +1729,41 @@ class AIService:
                 parts.append(block)
         return "\n\n".join(parts)
 
+    def _run_gateway(
+        self,
+        connector: Connector,
+        arguments: dict[str, Any],
+        *,
+        tool_trace: list[dict[str, Any]],
+        assistant_message_id: str,
+        turn: dict[str, Any],
+        confirmed: bool = False,
+    ):
+        """服务的入口工具：arguments 里的 tool 是要用的操作。没传参数时只返回这个操作的参数说明，不执行、不出卡片"""
+        op = str(arguments.get("tool") or "").strip()
+        tool = connector.find(op)
+        auth = turn.get("auth")
+        if tool is None and op and auth:
+            connector.tools(lambda: auth.token_for(connector.audience))
+            tool = connector.find(op)
+        if tool is None:
+            names = "、".join(t.name for t in connector._tools) or "（暂时拉不到操作列表）"
+            return f"{connector.name} 没有「{op}」这个操作。可用的有：{names}"
+        params = arguments.get("arguments")
+        if isinstance(params, str):
+            try:
+                params = json.loads(params) if params.strip() else None
+            except ValueError:
+                return f"arguments 不是合法的 JSON。\n\n{connector.manual(tool)}"
+        if params is None:
+            return connector.manual(tool)
+        if not isinstance(params, dict):
+            return f"arguments 要是一个对象。\n\n{connector.manual(tool)}"
+        return (yield from self._run_connector(
+            connector, tool, params,
+            tool_trace=tool_trace, assistant_message_id=assistant_message_id, turn=turn, confirmed=confirmed,
+        ))
+
     def _run_connector(
         self,
         connector: Connector,
@@ -1557,6 +1777,11 @@ class AIService:
     ):
         """转发一次 tools/call，结果原样交给模型。执行类（destructiveHint）的工具，模型调用时不执行，
         只出确认卡片；用户点了确认才走到这里的 confirmed=True"""
+        # 参数名不对就不发请求、不出卡片，把完整参数说明退给模型改
+        problem = tool.check_arguments(arguments)
+        if problem:
+            print(f"[Connector] {connector.name}.{tool.name} {problem}")
+            return f"{problem}\n\n{connector.manual(tool)}"
         trace: dict[str, Any] = {
             "kind": "connector",
             "id": f"cn-{uuid.uuid4().hex[:10]}",
@@ -1693,7 +1918,9 @@ class AIService:
         auth = turn.get("auth")
         if not connector.find(name) and auth:
             connector.tools(lambda: auth.token_for(connector.audience))
-        call = {"id": f"call_card_{uuid.uuid4().hex[:12]}", "name": name, "arguments": arguments, "confirmed": True}
+        # 按入口工具的写法记进对话：模型的工具列表里只有入口工具
+        call = {"id": f"call_card_{uuid.uuid4().hex[:12]}", "name": connector.tool_name,
+                "arguments": {"tool": name, "arguments": arguments}, "confirmed": True}
         llm_messages.append({"role": "assistant", "content": None, "tool_calls": self._build_tool_calls_for_history([call])})
         if not connector.find(name):
             result = f"{connector.name} 暂时不可用，没有执行。"
@@ -1871,7 +2098,7 @@ class AIService:
                 body = None
             elif reference is not None:
                 kind = media_kind(reference)
-                body = build_reference_body(request, self.music.model_for(f"{kind}_to_song"), kind, str(reference["url"]))
+                body = build_reference_body(request, self.music.model_for(f"{kind}_to_song"), kind, self._external_url(str(reference["url"])))
             else:
                 body = build_submit_body(request, self.music.model_for())
 
@@ -2560,16 +2787,18 @@ class AIService:
         images: list[str],
         current_user_message_id: str | None,
         files: list[dict[str, Any]] | None = None,
-        delivery: str | None = None,
         extra_system: str = "",
     ) -> list[dict[str, Any]]:
         cfg = self.llm.get_model_config(model_id)
         prompt_id = str(cfg.get("prompt_id") or model_id)
-        system_prompt = f"{get_system_prompt(prompt_id)}\n\n{current_time_context()}"
+        # 系统提示词只放所有人都一样、不常变的内容（日期到天），工具 + 系统提示词这段前缀才能
+        # 跨消息、跨对话、跨用户命中缓存；按轮变的（精确时间、会话图片清单）
+        # 放在本轮用户消息后面，见下面的 turn_context
+        system_prompt = f"{get_system_prompt(prompt_id)}\n\n{current_date_context()}"
         if extra_system:
             system_prompt = f"{system_prompt}\n\n{extra_system}"
         if self._sandbox_ready():
-            system_prompt = f"{system_prompt}\n\n{SANDBOX_INSTRUCTION}\n{delivery_preference(delivery)}"
+            system_prompt = f"{system_prompt}\n\n{SANDBOX_INSTRUCTION}"
             if self._delegate_target(cfg):
                 system_prompt = f"{system_prompt}\n\n{DELEGATE_INSTRUCTION}"
         asset_catalog = self.image.build_asset_catalog_message(
@@ -2577,8 +2806,7 @@ class AIService:
             images,
             current_user_message_id=current_user_message_id,
         )
-        if asset_catalog:
-            system_prompt = f"{system_prompt}\n\n{asset_catalog}"
+        turn_context = "\n\n".join(part for part in (current_time_note(), asset_catalog) if part)
 
         messages = [{"role": "system", "content": system_prompt}]
         # 历史里的图片每轮都要重发给模型：只让最近几条带图的用户消息保留原图，
@@ -2621,6 +2849,8 @@ class AIService:
             messages.append({"role": "user", "content": parts})
         else:
             messages.append({"role": "user", "content": message})
+        # 本轮才有的上下文：每轮都会变，放在缓存之后（_volatile：Messages API 在它前面打缓存断点）
+        messages.append({"role": "system", "content": turn_context, "_volatile": True})
 
         # 上游通道会在更早的位置注入自己的产品人设，开头的身份提示词压不住它。
         # 实测在消息列表末尾再锚一次身份，中英文越权提问才不会泄露底层模型。
@@ -3005,6 +3235,7 @@ class AIService:
         reasoning_seconds: int | None = None,
         reasoning_tokens: int | None = None,
         stopped: str | None = None,
+        credits: float | None = None,
     ) -> None:
         if not session:
             return
@@ -3020,6 +3251,7 @@ class AIService:
             reasoning_seconds=reasoning_seconds if (reasoning or reasoning_tokens) else None,
             reasoning_tokens=reasoning_tokens or None,
             stopped=stopped or None,
+            credits=credits or None,
         )
         db.session.add(assistant_message)
         session.updated_at = datetime.utcnow()

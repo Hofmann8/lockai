@@ -174,6 +174,8 @@ class VideoService:
         return data
 
     def submit(self, request: dict[str, Any], image_url: str = "") -> str:
+        if image_url and self.storage:
+            image_url = self.storage.signed_url(image_url)  # 中转站自己来取首帧，私有桶的文件给限时地址
         body = build_video_body(request, str(self.config().get("model") or "grok-imagine-video-1.5-lite"), image_url)
         data = self._request("POST", "/videos/generations", body)
         task_id = ""

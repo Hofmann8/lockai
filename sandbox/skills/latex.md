@@ -3,7 +3,7 @@
 论文、报告的完整流程先看 writing.md；这里是排版细节和排错。
 
 ## 选哪个
-- **LaTeX（xelatex + ctex）**：论文、报告、讲义、公式多的文档，默认用它。模板 `/opt/lockai/templates/paper.tex`，能用 `todocx` 转成 Word。
+- **LaTeX（xelatex + ctex）**：用户要 LaTeX、或给了 .tex 模板时用。模板 `/opt/lockai/templates/paper.tex`，能用 `todocx` 转成 Word。
 - **Typst**：简历、海报、单页讲义这类版式自由、不需要 Word 版的东西，写起来更快：
   `typst compile main.typ /home/user/outputs/main.pdf`；中文 `#set text(font: ("TeX Gyre Termes", "Noto Serif CJK SC"), lang: "zh")`，标题用 `Noto Sans CJK SC`。
 - 用户给了 .tex 模板（学校 / 期刊）：在它的基础上改，不要换成自己的模板。
@@ -29,7 +29,8 @@ latexmk -xelatex -interaction=nonstopmode -halt-on-error main.tex > build.log 2>
 - 页眉页脚、封面页这类只对 PDF 有意义的东西尽量少做，Word 版不会有。
 
 ## 简历（Typst）
-单页、信息密度高：两栏或左侧窄栏；姓名 20–24pt、正文 10–10.5pt、行距 1.3；经历按时间倒序，每条用动词开头、带量化结果。出图自检：`mkdir -p /tmp/check && rm -f /tmp/check/*.png && typst compile main.typ /tmp/check/p{p}.png --ppi 60`。
+单页、信息密度高：两栏或左侧窄栏；姓名 20–24pt、正文 10–10.5pt、行距 1.3；经历按时间倒序，每条用动词开头、带量化结果。
 
-## 自检
-`mkdir -p /tmp/check && rm -f /tmp/check/*.png && pdftoppm -png -r 60 -f 1 -l 2 main.pdf /tmp/check/p` 然后 `show`：中文是否出现、公式是否正确、有无溢出边界（`grep -c 'Overfull' main.log` 很多时要检查）。
+## 检查
+`checkdoc main.pdf`（Typst 的就查它编出来的 PDF），同一次调用里 `show: ["/tmp/checkdoc/sheet-1.png"]`。它会读同名的 main.log：缺字、引用未定义、浮动体太高、明显超出版心都会列出来；缩略图里再看公式是否正确。
+只修它报的和缩略图里一眼能看出的问题，改完用 `--pages` 只复查改过的页，然后交付。

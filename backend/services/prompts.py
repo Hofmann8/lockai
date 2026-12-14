@@ -11,14 +11,22 @@ BEIJING = timezone(timedelta(hours=8), "Asia/Shanghai")
 _WEEKDAYS = "一二三四五六日"
 
 
-def current_time_context(now: datetime | None = None) -> str:
-    """当前时间说明。模型不知道今天几号时，会拿训练数据里的年份去搜"今天"，结果全是旧闻。"""
+def current_date_context(now: datetime | None = None) -> str:
+    """系统提示词里的日期。模型不知道今天几号时，会拿训练数据里的年份去搜"今天"，结果全是旧闻。
+    只到天，一天变一次，前缀缓存才能跨消息命中（精确时间见 current_time_note）"""
     now = (now or datetime.now(BEIJING)).astimezone(BEIJING)
     return (
-        f"当前时间：{now.year}年{now.month}月{now.day}日 星期{_WEEKDAYS[now.weekday()]} "
-        f"{now:%H:%M}（北京时间）。用户说的\"今天\"\"现在\"\"最近\"都以此为准；"
-        f"搜索需要限定时间时用这个日期，不要自己假设年份；查天气、汇率、股价这类实时数据时搜索词里不必写日期。"
+        f"今天是 {now.year}年{now.month}月{now.day}日 星期{_WEEKDAYS[now.weekday()]}（北京时间）。"
+        f"用户说的\"今天\"\"最近\"都以此为准；搜索需要限定时间时用这个日期，不要自己假设年份；"
+        f"查天气、汇率、股价这类实时数据时搜索词里不必写日期。"
     )
+
+
+def current_time_note(now: datetime | None = None) -> str:
+    """附在本轮用户消息后面的精确时间。放在缓存之后，每分钟变也不影响前缀命中"""
+    now = (now or datetime.now(BEIJING)).astimezone(BEIJING)
+    return f"现在是北京时间 {now:%H:%M}。"
+
 
 # ============================================================
 # 身份保护提示词
@@ -156,6 +164,13 @@ def get_scooby_prompt() -> str:
 {TOOL_CALLING_INSTRUCTION}"""
 
 
+def get_opus_prompt() -> str:
+    """Claude Opus 5.5：真实身份，只给它需要知道的事实，说话方式交给模型自己"""
+    return f"""你是 Claude Opus 5.5，由 Anthropic 开发，在 LockAI 中为 Funk&Love 的成员提供帮助。
+
+{TOOL_CALLING_INSTRUCTION}"""
+
+
 def get_system_prompt(ai_role: str, series: str = None) -> str:
     """根据角色获取系统提示词
     
@@ -167,5 +182,7 @@ def get_system_prompt(ai_role: str, series: str = None) -> str:
         return get_campbell_prompt()
     elif ai_role in ('scooby', 'scooby_fast'):
         return get_scooby_prompt()
+    elif ai_role == 'opus':
+        return get_opus_prompt()
     else:
         return get_generic_prompt(series)

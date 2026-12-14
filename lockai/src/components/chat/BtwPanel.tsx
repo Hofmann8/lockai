@@ -7,6 +7,7 @@ import { sendChatMessageStream } from '@/lib/api';
 import { getAuthState } from '@/lib/auth';
 import { cn } from '@/lib/cn';
 import { generatedImageUrl } from '@/lib/watermark';
+import { useCloseOnBack } from '@/lib/useCloseOnBack';
 import { Markdown } from './Markdown';
 import { LockMark } from '@/components/brand/LockMark';
 
@@ -72,6 +73,7 @@ export function BtwPanel({ open, onClose, context, onClearContext, history, mode
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose, open]);
+  useCloseOnBack(open, onClose);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 

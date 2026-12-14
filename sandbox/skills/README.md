@@ -4,15 +4,15 @@
 （清单在 `backend/services/tool_contracts.py` 的 `SANDBOX_SKILLS`，增删文件要同步改那里），
 模型需要时自己 `cat /opt/lockai/skills/<名称>.md` 读完整内容再动手。
 
-写法：写经验而不是流程——用什么工具、常见坑、成品怎么自检（转成图片用 `show` 看一遍）。
+写法：写经验而不是流程——用什么工具、常见坑、成品怎么检查（文档类用 `checkdoc` 查一次，只修硬伤，不反复调）。
 
-配套的模板在 `sandbox/templates/`（打进 `/opt/lockai/templates/`），命令行工具在 `sandbox/bin/`（`todocx`、`slides2pdf`、`typst`）。
+配套的模板在 `sandbox/templates/`（打进 `/opt/lockai/templates/`），命令行工具在 `sandbox/bin/`（`todocx`、`slides2pdf`、`checkdoc`、`typst`）。
 
 | 文件 | 场景 |
 |---|---|
-| writing.md | 论文、报告等长文档（查证 → 写作 → LaTeX 或 Word） |
-| slides.md | 演示文稿，质量优先：HTML 排版导出 PDF |
-| pptx.md | 演示文稿，可编辑：pptxgenjs / 改已有 PPT |
+| writing.md | 论文、报告等长文档（查证 → 写作 → 默认出 Word 附 PDF，用户要时走 LaTeX） |
+| slides.md | 网页式 / 只要 PDF 的演示文稿：HTML 排版导出 PDF |
+| pptx.md | 演示文稿（默认）：pptxgenjs 出可编辑 PPTX / 改已有 PPT |
 | docx.md | Word 文档、按模板批量生成、改已有 Word |
 | xlsx.md | Excel 表格、清洗数据 |
 | pdf.md | 生成 / 处理 PDF |

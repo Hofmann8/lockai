@@ -17,8 +17,9 @@
 - 图片合成 PDF：`img2pdf *.jpg -o out.pdf`（不重新压缩，保持清晰）。
 - 加水印 / 盖章：PyMuPDF 在每页 `insert_image` 或 `insert_text`；中文文字要指定字体 `page.insert_text(p, '机密', fontname='china-s', fontsize=40)`，默认字体只有西文，中文会变成空白。
 
-## 自检
-`pdftoppm -png -r 50 -f 1 -l 3` 截前几页用 `show` 看：中文字形、分页位置（标题别落在页底）、表格是否被截断。
+## 检查
+`checkdoc out.pdf`，同一次调用里 `show: ["/tmp/checkdoc/sheet-1.png"]`：它报空白页、超出页面的文字、缺字；缩略图里再看分页位置（标题别落在页底）、表格是否被截断。
+只修它报的和缩略图里一眼能看出的问题，改完用 `--pages` 只复查改过的页，然后交付。
 
 ## 交付
 写到 `/home/user/outputs/`。

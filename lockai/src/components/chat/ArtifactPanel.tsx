@@ -8,6 +8,8 @@ import { cn } from '@/lib/cn';
 import { fileKey, formatLabel, type DocGroup } from '@/lib/chat/artifacts';
 import { MenuItem, MenuLabel, Popover } from '@/components/ui/Popover';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { useCloseOnBack } from '@/lib/useCloseOnBack';
+import { isStandalone } from '@/lib/lockapp';
 import { downloadFile, fileKind, humanSize, KindIcon, kindTint, openInNewTab, PreviewBody, PreviewFallback } from './FilePreview';
 import type { PdfInfo } from './PdfViewer';
 
@@ -87,7 +89,8 @@ export function DocView({ group, file, onFileChange, docs = [], onSelectDoc, onC
     setBusy(false);
   };
 
-  const canOpenTab = fileKind(file) === 'pdf' || fileKind(file) === 'html' || Boolean(file.preview);
+  // 主屏幕应用和壳里没有新标签页，PDF 也只会被存进下载，那里只用应用内预览
+  const canOpenTab = !isStandalone() && (fileKind(file) === 'pdf' || fileKind(file) === 'html' || Boolean(file.preview));
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
@@ -316,6 +319,7 @@ export function ArtifactPanel({ onClose, ...props }: ArtifactPanelProps) {
 
 export function DocModal({ group, initial, onClose }: { group: DocGroup; initial?: FileArtifact; onClose: () => void }) {
   const [file, setFile] = useState<FileArtifact>(initial ?? group.primary);
+  useCloseOnBack(true, onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

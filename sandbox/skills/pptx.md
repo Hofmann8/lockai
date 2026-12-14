@@ -1,6 +1,6 @@
 # 演示文稿（PPTX，可编辑）
 
-交付偏好是「质量优先」时做幻灯片看 slides.md（HTML 排版导出 PDF，效果好得多）。这里用于：偏好是「可编辑优先」、用户明确要能改字的 PPT、或者要改用户给的 .pptx。
+做演示文稿默认用这条路线：出可编辑的 .pptx，用户拿去能直接改字。用户要网页式或只要 PDF 的演示文稿时看 slides.md。
 
 ## 选工具
 - **默认用 pptxgenjs（Node）**：版式控制最细，写一个 `build.js` 用 `node build.js` 生成。全局已装，`require('pptxgenjs')` 直接可用。
@@ -21,12 +21,9 @@
 - 图片：外层 `w` / `h` 填图片原始宽高比（先用 PIL 取尺寸按比例换算），`sizing` 里填目标框：`slide.addImage({ path, x, y, w: 原比例宽, h: 原比例高, sizing: { type: 'cover', w: 框宽, h: 框高 } })`；两组填一样的会把图拉变形。
 - 深色封面 + 浅色内容页是稳妥组合。
 
-## 自检（必须做）
-```bash
-cd /home/user/work && soffice --headless --convert-to pdf --outdir /tmp/check /home/user/outputs/x.pptx >/dev/null 2>&1
-pdftoppm -png -r 50 /tmp/check/x.pdf /tmp/check/p   # 生成 p-01.png, p-02.png …
-```
-用 `show` 看几页（封面、最密的一页、图表页）。常见问题：文字溢出文本框、中文变方块（字体名写错）、元素重叠、图片变形。改完再看一次。
+## 检查
+`checkdoc /home/user/outputs/x.pptx`，同一次调用里 `show: ["/tmp/checkdoc/sheet-1.png"]`（超过 12 页加上 sheet-2）。它会报文字超出页面、残留的占位符；缩略图里再看元素重叠、图片变形、中文变方块（字体名写错）。
+只修它报的和缩略图里一眼能看出的问题，改完用 `--pages` 只复查改过的页，然后交付。
 
 ## 交付
 成品写到 `/home/user/outputs/<有意义的名字>.pptx`；用户要 PDF 版就一起导出放在 outputs。

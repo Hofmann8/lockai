@@ -278,7 +278,10 @@ def test_confirm_on_draft_card_applies_and_hands_result_to_model(hub, cloud, mon
     assert events[0] == {"type": "card_decided", "message_id": "m0", "trace_index": 0, "decision": "confirmed"}
     assert json.loads(message.tool_trace)[0]["decision"] == "confirmed"
     assert trace[0]["draft"]["status"] == "applied" and content == ["<!--tool:0-->"]
-    assert llm_messages[0]["tool_calls"][0]["function"]["name"] == "cloud_apply"
+    # 按入口工具的写法记进对话
+    fn = llm_messages[0]["tool_calls"][0]["function"]
+    assert fn["name"] == "lockcloud"
+    assert json.loads(fn["arguments"]) == {"tool": "cloud_apply", "arguments": {"changeset_id": "c_1"}}
     assert json.loads(llm_messages[1]["content"])["status"] == "applied"
     # 同一张卡片不能再点
     events, _, llm_messages, _ = _click(service, "confirm")
@@ -344,7 +347,110 @@ def test_connectors_json_entries_are_complete():
     """仓库里登记的每个外接服务：有地址、令牌接收方、草案的执行和放弃工具"""
     from services.connectors import load_specs
     specs = load_specs()
-    assert {s["name"] for s in specs} >= {"LockCloud", "LockPlan"}
+    assert {s["name"] for s in specs} >= {"LockCloud", "LockPlan", "LockMusic"}
     for spec in specs:
         assert spec["url"].startswith("https://") and spec["audience"] and spec["icon"]
         assert {"apply", "discard", "argument"} <= set(spec["drafts"])
+
+
+# ------------------------------------------------------------------ 按需加载：每个服务一个入口
+
+def _gateway_call(service, arguments, trace=None, confirmed=False):
+    call = {"name": "lockcloud", "arguments": arguments}
+    if confirmed:
+        call["confirmed"] = True
+    return _drain(service._execute_tool_call(
+        call, tool_trace=trace if trace is not None else [], assistant_message_id="m", user_id="1",
+        session_id=None, current_user_images=[], current_user_message_id=None, turn={"auth": FakeAuth()}))
+
+
+def test_gateway_lists_operations_with_parameter_names_only(hub, cloud):
+    from services.tokens import count_prompt
+    (connector, tools), = hub.catalog(lambda aud: "tok")
+    fn = connector.gateway(tools)["function"]
+    assert fn["name"] == "lockcloud"
+    assert fn["parameters"]["properties"]["tool"]["enum"] == [t["name"] for t in FIXTURE["tools"]]
+    assert fn["parameters"]["required"] == ["tool"]
+    for tool in tools:
+        assert f"{tool.name}({tool.signature()})（{tool.title}）" in fn["description"]
+    # 参数名都在，可选的带 ?；必填的不带
+    assert "cloud_coverage(date_from, date_to, expected?, require?)" in fn["description"]
+    assert "cloud_overview()（" in fn["description"]
+    assert "cloud_apply(changeset_id)（执行草案）（要用户在卡片上确认）" in fn["description"]
+    # 类型、说明这些完整定义不在工具列表里：比全量加载小得多
+    full = count_prompt([], [t.function() for t in tools])
+    lean = count_prompt([], [connector.gateway(tools)])
+    assert lean * 3 < full
+
+
+def test_wrong_or_missing_argument_names_are_sent_back_with_the_manual(hub, cloud):
+    service = _service(hub)
+    hub.catalog(lambda aud: "tok")
+    trace: list = []
+    # 猜错名字：不发请求、不出卡片，退回哪里不对和正确的参数名，附完整说明
+    events, text = _gateway_call(service, {"tool": "cloud_activities", "arguments": {"start": "2026-12-08", "date_to": "2026-12-20"}}, trace)
+    assert events == [] and trace == [] and cloud.calls() == []
+    assert "不认识的参数 start" in text and "date_from?" in text and "还没有执行" in text
+    # 缺必填
+    events, text = _gateway_call(service, {"tool": "cloud_coverage", "arguments": {"date_from": "2026-12-01"}}, trace)
+    assert events == [] and cloud.calls() == [] and "缺少必填参数 date_to" in text
+    # 要确认的操作也一样：参数不对就不出确认卡片
+    events, text = _gateway_call(service, {"tool": "cloud_apply", "arguments": {"id": "c1"}}, trace)
+    assert events == [] and trace == [] and "不认识的参数 id" in text and "缺少必填参数 changeset_id" in text
+
+
+def test_argument_check_follows_the_schema():
+    from services.connectors import RemoteTool
+    strict = RemoteTool(service="S", name="op", title="T", description="d",
+                        schema={"type": "object", "properties": {"a": {}, "b": {}}, "required": ["a"]})
+    assert strict.signature() == "a, b?"
+    assert strict.check_arguments({"a": 1}) == "" and strict.check_arguments({"a": 1, "b": 2}) == ""
+    assert "不认识的参数 c" in strict.check_arguments({"a": 1, "c": 3})
+    # 定义里允许额外参数、或者根本没列参数的，只查必填
+    loose = RemoteTool(service="S", name="op", title="T", description="d",
+                       schema={"type": "object", "properties": {"a": {}}, "additionalProperties": True})
+    assert loose.check_arguments({"a": 1, "x": 2}) == ""
+    bare = RemoteTool(service="S", name="op", title="T", description="d", schema={"type": "object"})
+    assert bare.check_arguments({"anything": 1}) == "" and bare.signature() == ""
+
+
+def test_gateway_without_arguments_returns_the_manual_and_runs_nothing(hub, cloud):
+    service = _service(hub)
+    hub.catalog(lambda aud: "tok")
+    trace: list = []
+    events, text = _gateway_call(service, {"tool": "cloud_activities"}, trace)
+    assert events == [] and trace == [] and cloud.calls() == []
+    schema = next(t["inputSchema"] for t in FIXTURE["tools"] if t["name"] == "cloud_activities")
+    assert json.dumps(schema, ensure_ascii=False, separators=(",", ":")) in text and "还没有执行" in text
+
+
+def test_gateway_runs_the_operation_like_a_direct_tool(hub, cloud):
+    service = _service(hub)
+    hub.catalog(lambda aud: "tok")
+    trace: list = []
+    events, text = _gateway_call(service, {"tool": "cloud_search", "arguments": {"query": "wave"}}, trace)
+    assert cloud.calls()[-1]["params"] == {"name": "cloud_search", "arguments": {"query": "wave"}}
+    assert [e["type"] for e in events] == ["connector_start", "connector_end"]
+    assert trace[0]["tool"] == "cloud_search" and trace[0]["service"] == "LockCloud"
+    # 参数是 JSON 字符串、空对象也行
+    _gateway_call(service, {"tool": "cloud_overview", "arguments": "{}"})
+    assert cloud.calls()[-1]["params"] == {"name": "cloud_overview", "arguments": {}}
+
+
+def test_gateway_keeps_the_confirm_gate_and_reports_bad_input(hub, cloud):
+    service = _service(hub)
+    hub.catalog(lambda aud: "tok")
+    trace: list = []
+    events, text = _gateway_call(service, {"tool": "cloud_apply", "arguments": {"changeset_id": "c_1"}}, trace)
+    assert cloud.calls() == [] and trace[-1]["confirm"] == {"tool": "cloud_apply"} and "不要再调用" in text
+    _, text = _gateway_call(service, {"tool": "cloud_nope", "arguments": {}})
+    assert "没有「cloud_nope」" in text and "cloud_search" in text
+    _, text = _gateway_call(service, {"tool": "cloud_search", "arguments": "{oops"})
+    assert "不是合法的 JSON" in text and "参数（JSON Schema）" in text
+    assert cloud.calls() == []
+
+
+def test_chat_tool_list_has_one_entry_per_service(hub, cloud):
+    (connector, tools), = hub.catalog(lambda aud: "tok")
+    names = [t["function"]["name"] for t in [connector.gateway(tools)]]
+    assert names == ["lockcloud"] and hub.by_tool_name("lockcloud") is connector

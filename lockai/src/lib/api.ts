@@ -12,26 +12,44 @@ import { authFetch } from './auth';
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
 /**
- * 上传图片到 S3，返回公开 URL
+ * 直传 OSS：后端签一个限时上传地址，文件从浏览器直接进桶，不经过服务器；传完让后端核对大小。
+ * 返回 /api/upload-done 的结果，失败时 null。
+ */
+async function directUpload<T>(
+  blob: Blob,
+  ticketBody: { kind: 'image' | 'file'; name?: string; mime?: string; session_id?: string; path?: string },
+): Promise<T | null> {
+  const ticketRes = await authFetch(`${API_BASE_URL}/api/upload-url`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...ticketBody, size: blob.size }),
+  });
+  if (!ticketRes.ok) return null;
+  const ticket: { upload_url: string; key: string; content_type: string } = await ticketRes.json();
+  // Content-Type 签进了地址，必须原样带上
+  const put = await fetch(ticket.upload_url, { method: 'PUT', headers: { 'Content-Type': ticket.content_type }, body: blob });
+  if (!put.ok) return null;
+  const doneRes = await authFetch(`${API_BASE_URL}/api/upload-done`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key: ticket.key }),
+  });
+  if (!doneRes.ok) return null;
+  return (await doneRes.json()) as T;
+}
+
+/**
+ * 上传图片（直接给模型看），返回公开 URL
  */
 export async function uploadImage(
   base64DataUrl: string,
-  userId?: string,
+  _userId?: string,
   sessionId?: string,
 ): Promise<string | null> {
   try {
-    const res = await authFetch(`${API_BASE_URL}/api/upload-image`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        image: base64DataUrl,
-        user_id: userId,
-        session_id: sessionId,
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.url || null;
+    const blob = await (await fetch(base64DataUrl)).blob();
+    const data = await directUpload<{ url?: string }>(blob, { kind: 'image', mime: blob.type, session_id: sessionId });
+    return data?.url || null;
   } catch {
     return null;
   }
@@ -41,17 +59,12 @@ export async function uploadImage(
  * 上传任意附件（文档、表格、音视频…），给沙箱处理。返回 {name, path?, url, size, mime}
  * path 是文件夹上传时在文件夹里的相对路径，沙箱 inputs/ 里按它还原目录结构。
  */
-export async function uploadFile(file: File, userId?: string, sessionId?: string, path?: string): Promise<FileArtifact | null> {
+export async function uploadFile(file: File, _userId?: string, sessionId?: string, path?: string): Promise<FileArtifact | null> {
   try {
-    const form = new FormData();
-    form.append('file', file, file.name);
-    if (userId) form.append('user_id', userId);
-    if (sessionId) form.append('session_id', sessionId);
-    if (path) form.append('path', path);
-    const res = await authFetch(`${API_BASE_URL}/api/upload-file`, { method: 'POST', body: form });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.url ? (data as FileArtifact) : null;
+    const data = await directUpload<FileArtifact>(file, {
+      kind: 'file', name: file.name, mime: file.type || undefined, session_id: sessionId, path: path || undefined,
+    });
+    return data?.url ? data : null;
   } catch {
     return null;
   }
@@ -69,10 +82,12 @@ export async function getModels(): Promise<ChatModel[]> {
 }
 
 export interface CampbellUsage {
-  /** 额度档位：1 标准 / 2 加量 / 3 畅用，由管理员设置 */
-  tier: { level: number; name: string; weekly: number };
+  /** 额度档位：1 标准 / 2 加量 / 3 畅用，由管理员设置；until 是临时档位的到期时间 */
+  tier: { level: number; name: string; weekly: number; until?: string | null };
   /** 当前周期：上个周期结束后第一次扣费时开始，7 天后重置；还没开始时两个时间都是 null */
   week: { units: number; credits: number; started_at: string | null; resets_at: string | null };
+  /** 管理员单独发的额外 credits：每周额度用完后才扣 */
+  extra?: { balance: number; grants: Array<{ remaining: number; credits: number; expires_at: string | null }> };
   today: { day: string; chat_calls: number; image_calls: number; units: number; credits: number };
   month: { month: string; chat_calls: number; image_calls: number; units: number; credits: number };
   limits: { weekly: number; tokens_per_credit: number; image_min_credits: number };
@@ -89,6 +104,98 @@ export async function getUsage(userId: string): Promise<CampbellUsage | null> {
     return null;
   }
 }
+
+/* ---------------- 管理面板：成员档位与额外 credits ---------------- */
+
+export interface TierInfo {
+  level: number;
+  name: string;
+  weekly: number;
+}
+
+export interface AdminTier extends TierInfo {
+  /** 临时档位的到期时间（那天结束时）；长期档位为 null */
+  until: string | null;
+  /** 长期档位 */
+  base: TierInfo;
+  /** 能不能在面板里调（畅用不能） */
+  editable: boolean;
+}
+
+export interface AdminMember {
+  id: string;
+  name: string;
+  email: string;
+  avatar_url: string | null;
+  is_admin: boolean;
+  is_active: boolean;
+  tier: AdminTier;
+  week: { credits: number; limit: number; resets_at: string | null };
+  extra: number;
+}
+
+export interface AdminMemberRow extends AdminMember {
+  month_credits: number;
+  /** 最近一次用 Campbell 的日期（YYYY-MM-DD） */
+  last_used: string | null;
+}
+
+export interface AdminGrant {
+  id: number;
+  credits: number;
+  used: number;
+  remaining: number;
+  expires_at: string | null;
+  note: string | null;
+  granted_by: string | null;
+  created_at: string;
+  revoked_at: string | null;
+  status: 'active' | 'used_up' | 'expired' | 'revoked';
+}
+
+export interface AdminMemberDetail extends AdminMember {
+  grants: AdminGrant[];
+  events: Array<{ id: number; summary: string; admin: string | null; created_at: string }>;
+  daily: Array<{ day: string; credits: number }>;
+  grantable_tiers: TierInfo[];
+}
+
+export type AdminResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+async function adminRequest<T>(path: string, init?: RequestInit): Promise<AdminResult<T>> {
+  try {
+    const res = await authFetch(`${API_BASE_URL}/api/admin${path}`, {
+      ...init,
+      headers: init?.body ? { 'Content-Type': 'application/json', ...init.headers } : init?.headers,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: (data as { error?: string }).error || '操作没有成功' };
+    return { ok: true, data: data as T };
+  } catch {
+    return { ok: false, error: '网络不通，请稍后再试' };
+  }
+}
+
+export const admin = {
+  members: () =>
+    adminRequest<{ members: AdminMemberRow[]; complete: boolean; grantable_tiers: TierInfo[] }>('/members'),
+  member: (id: string) => adminRequest<AdminMemberDetail>(`/members/${encodeURIComponent(id)}`),
+  /** until 为 'YYYY-MM-DD'（那天结束）或 null（长期） */
+  setTier: (id: string, tier: number, until: string | null) =>
+    adminRequest<AdminMemberDetail>(`/members/${encodeURIComponent(id)}/tier`, {
+      method: 'PUT',
+      body: JSON.stringify({ tier, until }),
+    }),
+  endTempTier: (id: string) =>
+    adminRequest<AdminMemberDetail>(`/members/${encodeURIComponent(id)}/temp-tier`, { method: 'DELETE' }),
+  grantCredits: (id: string, credits: number, until: string | null, note: string) =>
+    adminRequest<AdminMemberDetail>(`/members/${encodeURIComponent(id)}/credits`, {
+      method: 'POST',
+      body: JSON.stringify({ credits, until, note }),
+    }),
+  revokeGrant: (id: string, grantId: number) =>
+    adminRequest<AdminMemberDetail>(`/members/${encodeURIComponent(id)}/credits/${grantId}`, { method: 'DELETE' }),
+};
 
 /** 记下开关图片水印；记成功才算数（关闭水印要依法留存记录） */
 export async function recordWatermarkChoice(userId: string, enabled: boolean): Promise<boolean> {
@@ -242,7 +349,6 @@ export async function sendChatMessageStream(
       thinking: request.thinking,
       reasoning_effort: request.reasoning_effort,
       current_message_id: request.current_message_id,
-      delivery: request.delivery,
       evict: request.evict,
       action: request.action,
     }),

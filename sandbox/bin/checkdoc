@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""
+交付前检查一份文档：一次列出用户看得见的硬伤，再把页面拼成缩略图，和 shell 的 show 放在同一次调用里看。
+
+    checkdoc 论文.pdf                 # PDF；LaTeX 编出来的会顺带读同名 .log
+    checkdoc 报告.docx                # Word / PPT / Excel 先用 LibreOffice 转 PDF 再查
+    checkdoc 论文.pdf --pages 15-17   # 改完只重查改过的页
+
+图片固定写到 /tmp/checkdoc/：sheet-1.png、sheet-2.png……（每张 12 页缩略图），有问题的页另外放大拼在 flagged.png。
+路径固定，所以可以直接写进同一次调用的 show。
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+import pymupdf as fitz
+from PIL import Image, ImageDraw, ImageFont
+
+OUT = Path("/tmp/checkdoc")
+PER_SHEET = 12
+THUMB_WIDTH = 300
+FLAG_WIDTH = 700
+MAX_FLAGGED = 4
+OFFICE = {".docx", ".doc", ".odt", ".rtf", ".pptx", ".ppt", ".odp", ".xlsx", ".xls", ".ods"}
+# 中文字体的名字里一般带这些；中文落在别的字体上，多半是缺字被替换，用户那边会看到方块或怪字
+CJK_FONT_HINTS = ("cjk", "han", "song", "hei", "kai", "fang", "ming", "gothic", "yahei", "simsun", "simhei",
+                  "pingfang", "hiragino", "noto sans sc", "noto serif sc", "wenquan", "droid sans fallback",
+                  "宋", "黑", "楷", "仿")
+PLACEHOLDERS = re.compile(r"lorem ipsum|\bTODO\b|\bTBD\b|\bXXX\b|\[insert|待补充|待填写|此处填写|（待定）|\?\?", re.I)
+INK_BLANK = 0.002     # 有颜色的像素不到 0.2%：空白页
+SPARSE_HEIGHT = 0.25  # 内容只占页面高度的四分之一以内：提示（不一定是错，章节末尾常见）
+
+
+def parse_pages(spec: str | None, total: int) -> list[int]:
+    if not spec:
+        return list(range(total))
+    pages: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        a, _, b = part.partition("-")
+        start, end = int(a), int(b or a)
+        pages.update(range(max(1, start), min(total, end) + 1))
+    return sorted(p - 1 for p in pages)
+
+
+def to_pdf(path: Path) -> Path:
+    if path.suffix.lower() == ".pdf":
+        return path
+    if path.suffix.lower() not in OFFICE:
+        sys.exit(f"checkdoc 只认 PDF 和 Office 文件（Word / PPT / Excel），{path.name} 不支持")
+    src = OUT / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", str(src), str(path)],
+                       check=True, capture_output=True, timeout=180)
+    except (subprocess.SubprocessError, OSError) as exc:
+        sys.exit(f"LibreOffice 转 PDF 失败：{exc}")
+    pdf = src / (path.stem + ".pdf")
+    if not pdf.exists():
+        sys.exit("LibreOffice 没有转出 PDF，文件可能损坏")
+    return pdf
+
+
+def has_cjk(text: str) -> bool:
+    return any("CJK" in unicodedata.name(ch, "") for ch in text if ord(ch) > 0x2E7F)
+
+
+def is_cjk_font(name: str) -> bool:
+    lowered = name.lower()
+    return any(hint in lowered for hint in CJK_FONT_HINTS)
+
+
+def ink_ratio(pix: fitz.Pixmap) -> float:
+    img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    hist = img.histogram()
+    dark = sum(hist[:235])
+    return dark / max(1, pix.width * pix.height)
+
+
+def check_page(page: fitz.Page, number: int, last: bool) -> tuple[list[str], list[str]]:
+    """返回（要修的，留意的）"""
+    must: list[str] = []
+    note: list[str] = []
+    rect = page.rect
+    data = page.get_text("dict")
+    text_chars = 0
+    lowest = 0.0
+    bad_fonts: set[str] = set()
+    off_page: list[str] = []
+    for block in data.get("blocks", []):
+        if block.get("type") == 1:  # 图片
+            lowest = max(lowest, block["bbox"][3])
+            continue
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                text = span.get("text", "").strip()
+                if not text:
+                    continue
+                text_chars += len(text)
+                x0, y0, x1, y1 = span["bbox"]
+                lowest = max(lowest, y1)
+                if x1 > rect.x1 + 2 or y1 > rect.y1 + 2 or x0 < rect.x0 - 2 or y0 < rect.y0 - 2:
+                    off_page.append(text[:20])
+                if has_cjk(text) and not is_cjk_font(span.get("font", "")):
+                    bad_fonts.add(span.get("font", "?"))
+    for drawing in page.get_drawings():
+        lowest = max(lowest, drawing["rect"].y1)
+
+    pix = page.get_pixmap(dpi=30, colorspace=fitz.csGRAY)
+    if text_chars == 0 and ink_ratio(pix) < INK_BLANK:
+        must.append(f"第 {number} 页是空白页")
+        return must, note
+    if off_page:
+        must.append(f"第 {number} 页有文字超出页面：「{off_page[0]}」等 {len(off_page)} 处")
+    if bad_fonts:
+        must.append(f"第 {number} 页的中文用了不含中文的字体（{'、'.join(sorted(bad_fonts)[:3])}），用户那边可能显示成方块")
+    placeholder = PLACEHOLDERS.search(page.get_text())
+    if placeholder:
+        must.append(f"第 {number} 页残留占位内容「{placeholder.group(0)}」")
+    if not last and lowest and (lowest - rect.y0) / rect.height < SPARSE_HEIGHT:
+        note.append(f"第 {number} 页内容不到四分之一页")
+    return must, note
+
+
+def latex_log(pdf: Path) -> list[str]:
+    log = pdf.with_suffix(".log")
+    if not log.exists():
+        return []
+    text = log.read_text(encoding="utf-8", errors="replace")
+    issues: list[str] = []
+    missing = sorted(set(re.findall(r"Missing character: There is no (.) ", text)))
+    if missing:
+        issues.append(f"LaTeX：字体里缺字（{''.join(missing[:10])}），这些字不会显示")
+    refs = sorted(set(re.findall(r"Reference `([^']+)' on page \d+ undefined", text)))
+    cites = sorted(set(re.findall(r"Citation `([^']+)' on page \d+ undefined", text)))
+    if refs or cites:
+        issues.append(f"LaTeX：引用未定义 {', '.join((refs + cites)[:6])}，正文里会显示成 ??")
+    if "Float too large" in text:
+        issues.append("LaTeX：有图表比版心还高（Float too large），会被挤到单独一页或留下大片空白")
+    wide = [(float(pt), line) for pt, line in re.findall(r"Overfull \\hbox \((\d+(?:\.\d+)?)pt too wide\)[^\n]*?lines? (\d+)", text)]
+    wide = [w for w in wide if w[0] > 10]
+    if wide:
+        worst = max(wide)
+        issues.append(f"LaTeX：{len(wide)} 处文字明显超出版心（最多 {worst[0]:.0f}pt，源文件第 {worst[1]} 行附近）")
+    return issues
+
+
+def label_font(size: int):
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def render(page: fitz.Page, width: int) -> Image.Image:
+    zoom = width / page.rect.width
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+
+def tile(images: list[tuple[int, Image.Image]], cols: int, path: Path) -> None:
+    cols = min(cols, len(images))
+    w = max(im.width for _, im in images)
+    h = max(im.height for _, im in images)
+    gap = 12
+    rows = (len(images) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * w + (cols + 1) * gap, rows * (h + 24) + (rows + 1) * gap), (225, 225, 225))
+    draw = ImageDraw.Draw(sheet)
+    font = label_font(16)
+    for i, (number, im) in enumerate(images):
+        x = gap + (i % cols) * (w + gap)
+        y = gap + (i // cols) * (h + 24 + gap)
+        draw.text((x, y), f"p{number}", fill=(60, 60, 60), font=font)
+        sheet.paste(im, (x, y + 24))
+        draw.rectangle([x - 1, y + 23, x + im.width, y + 24 + im.height], outline=(150, 150, 150))
+    sheet.save(path)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="交付前检查文档：列出硬伤，拼缩略图给 show 看")
+    parser.add_argument("file")
+    parser.add_argument("--pages", help="只查这些页，比如 3,15-17")
+    args = parser.parse_args()
+
+    source = Path(args.file)
+    if not source.exists():
+        sys.exit(f"找不到 {source}")
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    OUT.mkdir(parents=True)
+    pdf = to_pdf(source)
+    doc = fitz.open(pdf)
+    total = doc.page_count
+    pages = parse_pages(args.pages, total)
+    first = doc[0].rect
+    shape = "横向" if first.width > first.height else "纵向"
+
+    must: list[str] = []
+    note: list[str] = []
+    flagged: list[int] = []
+    for index in pages:
+        page_must, page_note = check_page(doc[index], index + 1, last=index == total - 1)
+        must += page_must
+        note += page_note
+        if page_must:
+            flagged.append(index)
+    if not args.pages:
+        must += latex_log(pdf)
+
+    sheets: list[str] = []
+    landscape = first.width > first.height
+    cols = 3 if landscape else 4
+    width = 400 if landscape else THUMB_WIDTH
+    for n, start in enumerate(range(0, len(pages), PER_SHEET), 1):
+        chunk = pages[start:start + PER_SHEET]
+        path = OUT / f"sheet-{n}.png"
+        tile([(i + 1, render(doc[i], width)) for i in chunk], cols, path)
+        sheets.append(f"{path}（第 {chunk[0] + 1}–{chunk[-1] + 1} 页）" if len(chunk) > 1 else f"{path}（第 {chunk[0] + 1} 页）")
+    if flagged:
+        tile([(i + 1, render(doc[i], FLAG_WIDTH)) for i in flagged[:MAX_FLAGGED]], 2, OUT / "flagged.png")
+
+    scope = f"，查了第 {args.pages} 页" if args.pages else ""
+    print(f"{source.name}：{total} 页（{shape}）{scope}")
+    if must:
+        print("要修：")
+        print("\n".join(f"- {m}" for m in must))
+    else:
+        print("没有发现硬伤。")
+    if note:
+        print("留意（不一定要改）：")
+        print("\n".join(f"- {m}" for m in note[:6]))
+    print("缩略图：" + "；".join(sheets))
+    if flagged:
+        print(f"有问题的页放大：{OUT / 'flagged.png'}")
+
+
+if __name__ == "__main__":
+    main()

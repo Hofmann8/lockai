@@ -69,10 +69,17 @@ class AddMessageBody(Body):
     reasoning_tokens: int | None = None
 
 
-class UploadImageBody(Body):
-    image: str | None = None
-    user_id: str | None = None
+class UploadUrlBody(Body):
+    kind: str | None = None
+    name: str | None = None
+    size: int | None = None
+    mime: str | None = None
     session_id: str | None = None
+    path: str | None = None
+
+
+class UploadDoneBody(Body):
+    key: str | None = None
 
 
 # ---------- 聊天 ----------
@@ -90,7 +97,6 @@ class ChatBody(Body):
     current_message_id: str | None = None
     image_quality: str | None = None  # 已停用（只剩一个绘图模型）；旧前端还会发，收下不用
     files: list[dict[str, Any]] | None = None  # 当前这条消息的附件
-    delivery: str | None = None  # 交付偏好：quality（排版质量优先）/ editable（方便编辑优先）
     evict: str | None = None  # 同时回答已满时，用户选了要停下的那段对话（不填就停跑得最久的）
     # 用户在外接工具卡片上点了确认 / 放弃：{message_id, trace_index, choice: confirm|cancel}
     action: dict[str, Any] | None = None
@@ -99,3 +105,16 @@ class ChatBody(Body):
 class SuggestionsBody(Body):
     user_message: str | None = ""
     assistant_message: str | None = ""
+
+
+# ---------- 管理面板 ----------
+
+class AdminTierBody(Body):
+    tier: int | None = None
+    until: str | None = None  # YYYY-MM-DD（北京时间那天结束）；不填表示长期
+
+
+class AdminCreditsBody(Body):
+    credits: float | None = None
+    until: str | None = None  # YYYY-MM-DD；不填表示长期有效
+    note: str | None = None

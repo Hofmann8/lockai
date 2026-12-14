@@ -25,6 +25,7 @@ check rapidocr 'python -c "from PIL import Image,ImageDraw,ImageFont; im=Image.n
 check rembg-model 'ls /opt/models/u2net/ && python -c "from rembg import new_session; new_session(\"u2net\"); print(\"loaded\")"'
 check imagemagick-pdf 'convert -density 50 t.pdf[0] p.png && ls p.png'
 check graphviz 'echo "digraph{a->b}" | dot -Tpng -o g.png && ls g.png'
+check checkdoc 'checkdoc t.pdf | head -2 | tr "\n" " " && ls /tmp/checkdoc/sheet-1.png'
 check chinese-calendar 'python -c "import chinese_calendar as c, datetime; print(c.is_workday(datetime.date(2026,10,1)))"'
 check skills 'ls /opt/lockai/skills | tr "\n" " "'
 check office-fonts 'for f in 宋体 黑体 "Times New Roman" Arial Calibri; do fc-match "$f" family; done | tr "\n" "/"'

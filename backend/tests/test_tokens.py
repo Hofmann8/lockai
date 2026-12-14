@@ -44,11 +44,3 @@ def test_reasoning_tokens_from_usage():
     assert reasoning_tokens_of({"output_tokens_details": {"reasoning_tokens": 5}}) == 5
     assert reasoning_tokens_of({"completion_tokens": 3}) is None
     assert count_text("你好世界") >= 2
-
-
-def test_delivery_preference_defaults_to_quality():
-    from services.tool_contracts import delivery_preference
-
-    assert "LaTeX" in delivery_preference(None)
-    assert delivery_preference("quality") == delivery_preference("bogus")
-    assert "pptxgenjs" in delivery_preference("editable")

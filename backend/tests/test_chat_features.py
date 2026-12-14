@@ -284,9 +284,12 @@ def test_search_sources_are_normalized_and_deduped():
 
 def test_time_context_uses_beijing_date():
     from datetime import datetime, timezone
-    from services.prompts import current_time_context
-    text = current_time_context(datetime(2026, 9, 23, 17, 30, tzinfo=timezone.utc))
-    assert "2026年9月24日" in text and "星期四" in text and "01:30" in text
+    from services.prompts import current_date_context, current_time_note
+    moment = datetime(2026, 9, 23, 17, 30, tzinfo=timezone.utc)
+    date = current_date_context(moment)
+    assert "2026年9月24日" in date and "星期四" in date
+    # 日期里不带钟点（系统提示词一天只变一次），钟点在每轮的短说明里
+    assert "01:30" not in date and current_time_note(moment) == "现在是北京时间 01:30。"
 
 
 def test_followup_parsing_accepts_json_and_lists():
@@ -358,15 +361,21 @@ def test_long_text_before_a_tool_call_is_kept():
     assert "".join(content_parts).startswith("好的，先说思路：")
 
 
+def _told_to_close(messages):
+    """收尾轮的提示（轮数上限 / 额度只够一轮）在不在消息里"""
+    from services.ai import FINAL_ROUND_NUDGE, QUOTA_FINAL_NUDGE
+    return any(m.get("content") in (FINAL_ROUND_NUDGE, QUOTA_FINAL_NUDGE) for m in messages)
+
+
 class _ToolHappyLLM:
-    """每一轮只要给了工具就要求搜索；不给工具时老老实实回答。"""
+    """每一轮都要求搜索；收到收尾提示时老老实实回答。"""
 
     def __init__(self):
         self.tools_per_round = []
 
     def stream_chat_completion(self, messages, model=None, *, tools=None, **kwargs):
         self.tools_per_round.append(tools)
-        if tools:
+        if tools and not _told_to_close(messages):
             n = len(self.tools_per_round)
             yield {"delta": {"tool_calls": [{"index": 0, "id": f"c{n}", "function": {
                 "name": "web_search", "arguments": '{"query": "杭州天气 %d"}' % n}}]}}
@@ -400,8 +409,8 @@ def test_search_budget_and_final_round_force_an_answer():
     # 最多真的搜 4 次，第 5 次起只回一句"别再搜了"
     assert len(service.search.queries) == 4
     assert sum(1 for e in events if e["type"] == "search_start") == 4
-    # 最后一轮不给工具，模型必须作答，不会出现"轮数已达上限"
-    assert service.llm.tools_per_round[-1] is None
+    # 最后一轮照常带工具（前缀不变，缓存整段命中），靠提示让模型作答，不会出现"轮数已达上限"
+    assert service.llm.tools_per_round[-1] == service.llm.tools_per_round[0]
     assert "".join(p for p in content_parts if not p.startswith("<!--")) == "杭州今天多云。"
     assert "上限" not in "".join(content_parts)
 
@@ -642,7 +651,9 @@ def test_thinking_levels_map_to_stable_efforts_per_model():
 
 
 class _EndlessToolLLM:
-    """每轮都要再调一次工具，直到不给工具为止；记下每轮收到的消息"""
+    """每轮都要再调一次工具，直到收到收尾提示（stubborn 时连收尾提示也不听）；记下每轮收到的消息"""
+
+    stubborn = False
 
     def __init__(self):
         self.calls = []
@@ -652,7 +663,7 @@ class _EndlessToolLLM:
 
     def stream_chat_completion(self, messages, *args, tools=None, **kwargs):
         self.calls.append(list(messages))
-        if tools:
+        if tools and (self.stubborn or not _told_to_close(messages)):
             n = len(self.calls)
             yield {"delta": {"tool_calls": [{"index": 0, "id": f"c{n}", "function": {"name": "nope", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}
         else:
@@ -704,6 +715,153 @@ def test_wrap_up_reminder_when_time_is_running_out():
 
     calls = _run_endless("campbell", control=Control())
     assert "还剩约 2 分钟" in _wrap_up_notes(calls[1])[0]
+
+
+class _ShrinkingQuota:
+    """每轮扣 10 credits；available 报剩下多少，check 按剩下的放行"""
+
+    CHAT_COST = 1
+
+    def __init__(self, left):
+        self.left = left
+
+    def available(self, user_id):
+        return self.left
+
+    def check(self, user_id, cost):
+        return (self.left >= cost, "weekly", "本周额度已用完")
+
+    def record_chat_call(self, *args, **kwargs):
+        self.left -= 10
+        return 10
+
+
+def test_quota_running_out_wraps_up_then_answers_without_tools():
+    from services.ai import QUOTA_FINAL_NUDGE
+
+    service = AIService.__new__(AIService)
+    service.llm = _EndlessToolLLM()
+    service.usage = _ShrinkingQuota(45)
+    service.max_tool_rounds = 20
+    events = list(service._chat_with_stream(
+        llm_messages=[{"role": "user", "content": "做一整套"}], model_id="campbell", effective_thinking=False,
+        reasoning_effort=None, assistant_message_id="a1", user_id="u1", session_id=None, current_user_images=[],
+        current_user_message_id=None, tool_trace=[], content_parts=[], billable=True,
+        reasoning_state={"parts": [], "started": None, "ended": None, "seconds": 0.0, "tokens": 0},
+        turn={"pending_images": []},
+    ))
+    calls = service.llm.calls
+    # 45 → 35：还够 3 轮，提醒收尾；→ 25 → 15：只够 1 轮，这一轮不给工具、直接回答，回答照常结束
+    assert len(calls) == 4
+    assert "大约还够 3 次" in _wrap_up_notes(calls[1])[0]
+    assert sum(1 for m in calls[-1] if m.get("content") == QUOTA_FINAL_NUDGE) == 1
+    assert not any(e.get("type") == "error" for e in events)
+    assert any(e.get("delta") == "收尾" for e in events)
+
+
+def test_closing_round_that_still_calls_a_tool_ends_without_running_it():
+    service = AIService.__new__(AIService)
+    service.llm = _EndlessToolLLM()
+    service.llm.stubborn = True
+    service.usage = _ShrinkingQuota(25)
+    service.max_tool_rounds = 20
+    content_parts = []
+    list(service._chat_with_stream(
+        llm_messages=[{"role": "user", "content": "做一整套"}], model_id="campbell", effective_thinking=False,
+        reasoning_effort=None, assistant_message_id="a1", user_id="u1", session_id=None, current_user_images=[],
+        current_user_message_id=None, tool_trace=[], content_parts=content_parts, billable=True,
+        reasoning_state={"parts": [], "started": None, "ended": None, "seconds": 0.0, "tokens": 0},
+        turn={"pending_images": []},
+    ))
+    # 25 → 15：只够 1 轮；收尾轮模型还要调工具，不再执行，末尾说明额度用完、怎么接着做
+    assert len(service.llm.calls) == 2
+    assert "额度用完了" in content_parts[-1] and "继续" in content_parts[-1]
+
+
+def test_rounds_estimate_uses_recent_rounds_and_model_floor():
+    service = AIService.__new__(AIService)
+    service.llm = _EndlessToolLLM()
+    service.usage = _ShrinkingQuota(100)
+    assert service._rounds_for(100, {}, []) is None
+    # 只看最近 3 轮：(20+30+40)/3 = 30 → 100 只够 3 轮
+    assert service._rounds_for(100, {}, [1, 1, 20, 30, 40]) == 3
+    # 平均花费低于一轮的预检下限时按下限算；花超了按 0 轮
+    assert service._rounds_for(100, {}, [0.1]) == 100
+    assert service._rounds_for(-5, {}, [10]) == 0
+
+
+class _WeeklyQuota(_ShrinkingQuota):
+    """带周额度：单条回答上限是它的 30%"""
+
+    def __init__(self, left, weekly):
+        super().__init__(left)
+        self.weekly = weekly
+
+    def weekly_limit(self, user_id):
+        return self.weekly
+
+
+def _run_billable(usage, *, model_id="campbell", llm=None, thinking=True, effort="max"):
+    service = AIService.__new__(AIService)
+    service.llm = llm or _EndlessToolLLM()
+    service.usage = usage
+    service.max_tool_rounds = 30
+    state = {"parts": [], "started": None, "ended": None, "seconds": 0.0, "tokens": 0}
+    content_parts = []
+    list(service._chat_with_stream(
+        llm_messages=[{"role": "user", "content": "做一整套"}], model_id=model_id, effective_thinking=thinking,
+        reasoning_effort=effort, assistant_message_id="a1", user_id="u1", session_id=None, current_user_images=[],
+        current_user_message_id=None, tool_trace=[], content_parts=content_parts, billable=True,
+        reasoning_state=state, turn={"pending_images": []}, tools=[{"type": "function", "function": {"name": "nope"}}],
+    ))
+    return service.llm.calls, content_parts, state
+
+
+def _system_texts(messages):
+    return [m["content"] for m in messages if m["role"] == "system"]
+
+
+def test_answer_budget_is_told_up_front_and_tracked_every_round():
+    class LLM(_EndlessToolLLM):
+        def get_model_config(self, model_id):
+            return {"answer_budget": {"fast": 20, "standard": 40, "deep": 60}}
+
+    calls, _, state = _run_billable(_WeeklyQuota(1000, 1000), llm=LLM())
+    # 深度档 60 credits：开头说一次预算，之后每轮报一次用了多少
+    assert "这条回答的预算约 60 credits" in _system_texts(calls[0])[0]
+    assert any("已用 10 / 60 credits" in t for t in _system_texts(calls[1]))
+    assert any("已用 20 / 60 credits" in t for t in _system_texts(calls[2]))
+    # 还够 3 轮时提醒收尾；软预算花超了照样能接着做（硬上限是周额度的 30% = 300），直到收到收尾提示为止
+    assert any("能用的预算（大约还够 3 次操作）快用完了" in t for t in _system_texts(calls[3]))
+    assert any("已经超出预算" in t for t in _system_texts(calls[7]))
+    # 每轮扣的累计记下来，存到消息上
+    assert state["credits"] == 10 * len(calls)
+
+
+def test_single_answer_cap_is_thirty_percent_of_the_week():
+    # 剩余额度很多，但周额度 100 的 30% = 30：花到 20 时只够 1 轮，收尾；不听话还要调工具，就停下并说明是单条上限
+    usage = _WeeklyQuota(1000, 100)
+    stubborn = _EndlessToolLLM()
+    stubborn.stubborn = True
+    calls, content_parts, state = _run_billable(usage, llm=stubborn)
+    assert len(calls) == 3
+    assert "单条回答的额度上限" in content_parts[-1] and "继续" in content_parts[-1]
+    assert state["credits"] == 30
+
+
+def test_level_picks_the_budget_and_missing_weekly_limit_means_no_budget():
+    service = AIService.__new__(AIService)
+    service.usage = _WeeklyQuota(1000, 1000)
+    cfg = {"answer_budget": {"fast": 50, "standard": 150, "deep": 300}}
+    assert service._answer_budget("u1", cfg, False, None) == {"soft": 50, "cap": 300}
+    assert service._answer_budget("u1", cfg, True, None)["soft"] == 150
+    assert service._answer_budget("u1", cfg, True, "max")["soft"] == 300
+    # 档位预算比单条上限还大时按上限；没配预算的模型就用上限
+    service.usage = _WeeklyQuota(1000, 200)
+    assert service._answer_budget("u1", cfg, True, "max") == {"soft": 60, "cap": 60}
+    assert service._answer_budget("u1", {}, True, None) == {"soft": 60, "cap": 60}
+    service.usage = _ShrinkingQuota(10)
+    assert service._answer_budget("u1", cfg, True, None) is None
 
 
 class _QuotaUsage:

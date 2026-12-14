@@ -6,6 +6,7 @@ import type { ChatSession, RunPhase } from '@/types';
 import { Sidebar } from '@/components/shell/Sidebar';
 import { CommandPalette } from '@/components/shell/CommandPalette';
 import { SettingsDialog } from '@/components/shell/SettingsDialog';
+import { AdminDialog } from '@/components/shell/AdminDialog';
 import { ShortcutsDialog } from '@/components/shell/ShortcutsDialog';
 import { deleteSession, getSessions, updateSession } from '@/lib/chat-history';
 import { toast } from '@/components/ui/Toast';
@@ -68,6 +69,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [activity, setActivity] = useState<ChatActivity>({ busy: false, snapKey: 0 });
   const pendingDeletes = useRef<Set<string>>(new Set());
   const currentRef = useRef<string | null>(null);
@@ -302,6 +304,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           onOpenSearch={() => setPaletteOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenAdmin={() => setAdminOpen(true)}
         />
         <main className="flex min-w-0 flex-1">{children}</main>
       </div>
@@ -318,6 +321,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <AdminDialog open={adminOpen} onClose={() => setAdminOpen(false)} />
     </AppShellContext.Provider>
   );
 }

@@ -2,7 +2,7 @@
 LockAI 部署打包脚本
 生成两个 zip：
   - lockai-frontend.zip  (Next.js standalone + static + public)
-  - lockai-backend.zip   (FastAPI 后端 + .env + db + models.json)
+  - lockai-backend.zip   (FastAPI 后端 + models.json；不含 .env 和 instance/，线上的配置和数据库不会被覆盖)
 两个包内部都不套额外目录，解压即用。
 """
 
@@ -36,13 +36,11 @@ BACKEND_FILES = [
     "connectors.json",
     "gunicorn.conf.py",
     "requirements.txt",
-    ".env",
 ]
 
 # 后端需要打包的目录
 BACKEND_DIRS = [
     "services",
-    "instance",
     "scripts",
     "assets",  # tiktoken 编码文件，计费数 token 用，线上不联网下载
 ]
@@ -136,12 +134,6 @@ def build_backend_zip():
     """打包后端文件"""
     out = DIST_DIR / "lockai-backend.zip"
 
-    # 检查 .env 是否存在
-    env_file = BACKEND_DIR / ".env"
-    if not env_file.exists():
-        print(f"[警告] 后端 .env 不存在: {env_file}")
-        print("       打包将不包含 .env，部署时需手动创建")
-
     print("[后端] 开始打包...")
 
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -162,6 +154,10 @@ def build_backend_zip():
                 print(f"  [跳过] {dirname}/ 不存在")
 
         file_count = count_files(zf)
+        leaked = [n for n in zf.namelist() if n == ".env" or n.startswith("instance/")]
+    if leaked:
+        print(f"[错误] 后端包里混进了 .env 或 instance/：{leaked[:5]}")
+        sys.exit(1)
 
     size = out.stat().st_size
     print(f"[后端] 完成: {out.name} ({format_size(size)}, {file_count} 文件)")

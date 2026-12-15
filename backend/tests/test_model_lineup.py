@@ -29,19 +29,24 @@ def _models_json():
 def test_models_json_visible_lineup():
     registry = _models_json()
     visible = [mid for mid, cfg in registry.items() if cfg.get("visible")]
-    assert sorted(visible) == ["campbell", "opus", "scooby"]
+    assert sorted(visible) == ["astra", "campbell", "opus", "scooby"]
     # Opus 5.5 走 Anthropic Messages API，只对加量以上开放
     assert registry["opus"]["model"] == "claude-opus-5-5"
     assert registry["opus"]["transport"] == "anthropic-messages"
     assert registry["opus"]["min_tier"] == 2
     assert not registry["opus"].get("identity_guard")
     assert "leo" not in registry
+    # GPT-6.3 Astra：和 Campbell 同一模型、同一线路，真实身份，所有档位，3 倍计费
+    astra, camp = registry["astra"], registry["campbell"]
+    assert astra["model"] == camp["model"] and astra["api_base"] == camp["api_base"]
+    assert not astra.get("identity_guard") and not astra.get("min_tier")
+    assert astra["billing"] == {k: round(v * 3, 6) for k, v in camp["billing"].items()}
 
 
 def test_models_json_backend_models():
     registry = _models_json()
-    assert registry["campbell"]["model"] == "gpt-6.2-astra"
-    assert registry["campbell"]["fallback"]["model"] == "gpt-6.2-astra"
+    assert registry["campbell"]["model"] == "gpt-6.3-astra"
+    assert registry["campbell"]["fallback"]["model"] == "gpt-6.3-astra"
     assert registry["scooby"]["model"] == "deepseek-flash"
     assert registry["title_generator"]["model"] == "deepseek-flash"
     # 只有一个绘图模型；flare 和搜索备用通道已下线

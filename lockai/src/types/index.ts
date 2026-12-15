@@ -139,7 +139,7 @@ export interface TaskToolTrace {
   title: string;
   /** 统筹模型写的任务说明 */
   task: string;
-  /** 执行助手的名字（Scooby 2.0） */
+  /** 执行助手的名字（Scooby 2.5） */
   model?: string;
   status: 'running' | 'done';
   success?: boolean;

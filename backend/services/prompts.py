@@ -171,6 +171,13 @@ def get_opus_prompt() -> str:
 {TOOL_CALLING_INSTRUCTION}"""
 
 
+def get_astra_prompt() -> str:
+    """GPT-6.3 Astra：和 Opus 一样用真实身份，不加人设和身份保护"""
+    return f"""你是 GPT-6.3 Astra，由 OpenAI 开发，在 LockAI 中为 Funk&Love 的成员提供帮助。
+
+{TOOL_CALLING_INSTRUCTION}"""
+
+
 def get_system_prompt(ai_role: str, series: str = None) -> str:
     """根据角色获取系统提示词
     
@@ -184,5 +191,7 @@ def get_system_prompt(ai_role: str, series: str = None) -> str:
         return get_scooby_prompt()
     elif ai_role == 'opus':
         return get_opus_prompt()
+    elif ai_role == 'astra':
+        return get_astra_prompt()
     else:
         return get_generic_prompt(series)

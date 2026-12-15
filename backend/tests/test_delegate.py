@@ -22,7 +22,7 @@ class _TwoModelLLM:
         self.calls = []
 
     def get_model_config(self, model_id):
-        return {"name": "Scooby 2.0", "thinking_mode": "optional", "default_thinking": True} if model_id == "scooby" else {"delegate_to": "scooby"}
+        return {"name": "Scooby 2.5", "thinking_mode": "optional", "default_thinking": True} if model_id == "scooby" else {"delegate_to": "scooby"}
 
     def stream_chat_completion(self, messages, model=None, *, tools=None, **kwargs):
         self.calls.append({"model": model, "tools": [t["function"]["name"] for t in tools or []], "messages": list(messages)})
@@ -72,7 +72,7 @@ def test_delegated_work_runs_on_the_worker_and_reports_back(monkeypatch):
     assert all("做好了 tickets.csv" not in e.get("delta", "") for e in events)
 
     task, step = tool_trace
-    assert task["kind"] == "task" and task["success"] is True and "600 行" in task["report"] and task["model"] == "Scooby 2.0"
+    assert task["kind"] == "task" and task["success"] is True and "600 行" in task["report"] and task["model"] == "Scooby 2.5"
     assert step["taskId"] == task["id"]
     assert "".join(content_parts) == "<!--tool:0--><!--tool:1-->票务数据做好了"
     assert turn["task_id"] is None

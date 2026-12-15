@@ -152,7 +152,7 @@ def test_models_lists_visible_chat_models(client):
     r = client.get("/api/models")
     assert r.status == 200
     ids = [m["id"] for m in r.json()["models"]]
-    assert ids == ["opus", "campbell", "scooby"]
+    assert ids == ["opus", "astra", "campbell", "scooby"]
 
 
 def test_user_routes_require_login(client):

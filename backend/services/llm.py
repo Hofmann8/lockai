@@ -638,9 +638,9 @@ class LLMService:
         return [
             {
                 "id": "campbell",
-                "name": "Campbell 3.0",
+                "name": "Campbell 3.5",
                 "description": "深度推理与复杂任务处理",
-                "model": "gpt-6.2-astra",
+                "model": "gpt-6.3-astra",
                 "api_base": self.legacy_api_base,
                 "api_key": os.environ.get("RELAY_API_KEY", ""),
                 "provider": "openai-compatible",
@@ -659,7 +659,7 @@ class LLMService:
             },
             {
                 "id": "scooby",
-                "name": "Scooby 2.0",
+                "name": "Scooby 2.5",
                 "description": "响应快的通用助理，适合日常问答与创作",
                 "model": "deepseek-flash",
                 "api_base": os.environ.get("DEEPSEEK_API_BASE_URL", "https://api.deepseek.com"),
